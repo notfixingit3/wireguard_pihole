@@ -1,0 +1,96 @@
+---
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - "rewrite/**"
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-validate:
+    name: YAML, Ansible, Compose & Secret Validation
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Ansible, yamllint, and ansible-lint
+        run: |
+          python -m pip install --upgrade pip
+          pip install ansible-core ansible-lint yamllint jinja2 pyyaml
+
+      - name: Install required Ansible collections
+        run: ansible-galaxy collection install -r collections/requirements.yml
+
+      - name: Run yamllint
+        run: yamllint .
+
+      - name: Run ansible-playbook syntax checks
+        run: |
+          ansible-playbook -i inventory/hosts.ini.example --syntax-check site.yml
+          ansible-playbook -i inventory/hosts.ini.example --syntax-check playbooks/deploy.yml
+          ansible-playbook -i inventory/hosts.ini.example --syntax-check playbooks/migrate_backup.yml
+          ansible-playbook -i inventory/hosts.ini.example --syntax-check playbooks/update.yml
+
+      - name: Run ansible-lint
+        run: ansible-lint
+
+      - name: Render and validate Docker Compose templates (IPv4-only and IPv6-enabled)
+        run: |
+          python3 - <<'PY'
+          import pathlib, subprocess, tempfile, yaml
+          from jinja2 import Environment, FileSystemLoader
+
+          defaults = yaml.safe_load(pathlib.Path("group_vars/all/main.yml").read_text())
+          env = Environment(loader=FileSystemLoader("roles/vpn_stack/templates"), keep_trailing_newline=True)
+          env.filters["bool"] = lambda v: v if isinstance(v, bool) else str(v).strip().lower() in ("true", "yes", "1", "on")
+
+          for ipv6 in (False, True):
+              for mode in ("recursive", "dot"):
+                  ctx = dict(defaults)
+                  ctx.update({
+                      "vpn_enable_ipv6": ipv6,
+                      "unbound_mode": mode,
+                      "vpn_stack_effective_public_host": "vpn.example.com",
+                      "vpn_stack_effective_allowed_ips": "0.0.0.0/0,::/0" if ipv6 else "0.0.0.0/0",
+                      "vpn_stack_resolved_wg_password": "ci-dummy-wg-password-value",
+                      "vpn_stack_resolved_pihole_password": "ci-dummy-pihole-password-value",
+                  })
+                  with tempfile.TemporaryDirectory() as td:
+                      td_path = pathlib.Path(td)
+                      (td_path / ".env").write_text(env.get_template("env.j2").render(**ctx))
+                      (td_path / "docker-compose.yml").write_text(env.get_template("docker-compose.yml.j2").render(**ctx))
+                      (td_path / "docker-compose.init.yml").write_text(env.get_template("docker-compose.init.yml.j2").render(**ctx))
+                      unbound_conf = env.get_template("unbound.conf.j2").render(**ctx)
+                      assert "access-control: 0.0.0.0/0 refuse" in unbound_conf
+                      res = subprocess.run(
+                          ["docker", "compose", "--project-directory", td, "-f", str(td_path / "docker-compose.yml"), "config"],
+                          check=True, capture_output=True, text=True,
+                      )
+                      assert "published: \"53\"" not in res.stdout and "published: 53" not in res.stdout
+                      subprocess.run(
+                          [
+                              "docker", "compose", "--project-directory", td,
+                              "-f", str(td_path / "docker-compose.yml"),
+                              "-f", str(td_path / "docker-compose.init.yml"),
+                              "config", "--quiet",
+                          ],
+                          check=True,
+                      )
+          print("Docker Compose and Unbound validation passed for IPv4/IPv6 and recursive/dot renders.")
+          PY
+
+      - name: Run gitleaks secret scan on repository tree
+        run: |
+          docker run --rm -v "${{ github.workspace }}:/repo:ro" ghcr.io/gitleaks/gitleaks:latest dir /repo --redact --verbose

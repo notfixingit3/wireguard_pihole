@@ -1,0 +1,100 @@
+---
+- name: Ensure firewalld is installed on AlmaLinux/Rocky
+  ansible.builtin.dnf:
+    name: firewalld
+    state: present
+
+- name: Ensure firewalld service is enabled and running
+  ansible.builtin.systemd_service:
+    name: firewalld
+    enabled: true
+    state: started
+  notify: Restart docker for firewalld
+
+- name: Query default firewalld zone
+  ansible.builtin.command:
+    cmd: firewall-cmd --get-default-zone
+  register: firewall_default_zone_cmd
+  changed_when: false
+
+- name: Set active firewalld zone fact
+  ansible.builtin.set_fact:
+    firewall_active_zone: "{{ firewall_default_zone_cmd.stdout | trim }}"
+
+- name: Allow SSH port in default firewalld zone when ssh_allowed_cidrs is empty
+  ansible.posix.firewalld:
+    zone: "{{ firewall_active_zone }}"
+    port: "{{ ssh_port }}/tcp"
+    permanent: true
+    immediate: true
+    state: enabled
+  when: ssh_allowed_cidrs | length == 0
+
+- name: Allow SSH only from configured management CIDRs in firewalld
+  ansible.posix.firewalld:
+    zone: "{{ firewall_active_zone }}"
+    rich_rule: >-
+      rule family="{{ 'ipv6' if (':' in item) else 'ipv4' }}"
+      source address="{{ item }}"
+      port port="{{ ssh_port }}" protocol="tcp" accept
+    permanent: true
+    immediate: true
+    state: enabled
+  loop: "{{ ssh_allowed_cidrs }}"
+  when: ssh_allowed_cidrs | length > 0
+
+- name: Disable unrestricted ssh service in firewalld when ssh_allowed_cidrs is configured
+  ansible.posix.firewalld:
+    zone: "{{ firewall_active_zone }}"
+    service: ssh
+    permanent: true
+    immediate: true
+    state: disabled
+  when: ssh_allowed_cidrs | length > 0
+
+- name: Disable unrestricted SSH port rule in firewalld when ssh_allowed_cidrs is configured
+  ansible.posix.firewalld:
+    zone: "{{ firewall_active_zone }}"
+    port: "{{ ssh_port }}/tcp"
+    permanent: true
+    immediate: true
+    state: disabled
+  when: ssh_allowed_cidrs | length > 0
+
+- name: Allow WireGuard UDP port publicly in firewalld
+  ansible.posix.firewalld:
+    zone: "{{ firewall_active_zone }}"
+    port: "{{ wg_port }}/udp"
+    permanent: true
+    immediate: true
+    state: enabled
+
+- name: Deploy DOCKER-USER defense-in-depth helper script on AlmaLinux/Rocky
+  ansible.builtin.template:
+    src: vpn-docker-user-rules.sh.j2
+    dest: /usr/local/sbin/vpn-docker-user-rules.sh
+    owner: root
+    group: root
+    mode: "0750"
+  notify: Restart vpn-docker-user
+  when: firewall_enable_docker_user | bool
+
+- name: Deploy vpn-docker-user systemd unit on AlmaLinux/Rocky
+  ansible.builtin.template:
+    src: vpn-docker-user.service.j2
+    dest: /etc/systemd/system/vpn-docker-user.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - Reload systemd
+    - Restart vpn-docker-user
+  when: firewall_enable_docker_user | bool
+
+- name: Enable and start vpn-docker-user service on AlmaLinux/Rocky
+  ansible.builtin.systemd_service:
+    name: vpn-docker-user.service
+    enabled: true
+    state: started
+    daemon_reload: true
+  when: firewall_enable_docker_user | bool

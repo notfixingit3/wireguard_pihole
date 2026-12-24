@@ -1,0 +1,16 @@
+# Copy this file to inventory/hosts.ini (which is gitignored) and fill in your server details.
+#
+# Example:
+#   cp inventory/hosts.ini.example inventory/hosts.ini
+#   ansible-playbook site.yml
+
+[vpn_servers]
+# Replace with your droplet's public IP or FQDN and SSH user.
+# Set vpn_public_host if clients should connect to a DNS name instead of ansible_host.
+vpn-do-1 ansible_host=203.0.113.10 ansible_user=root
+# vpn-do-2 ansible_host=203.0.113.20 ansible_user=ubuntu vpn_public_host=vpn.example.com
+
+[vpn_servers:vars]
+# Uncomment if SSH runs on a non-standard port:
+# ansible_port=22
+# ssh_port=22

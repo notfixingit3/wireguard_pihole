@@ -1,0 +1,140 @@
+---
+# ==============================================================================
+# Core stack paths and host settings
+# ==============================================================================
+vpn_stack_dir: /opt/vpn-stack
+vpn_timezone: UTC
+
+# Public hostname or IP written into generated WireGuard client configs (INIT_HOST).
+# Leave empty to default to inventory ansible_host (or ansible_default_ipv4.address).
+vpn_public_host: ""
+
+# Enable IPv6 inside the Docker bridge and WireGuard VPN.
+# Leave false unless your VPS/droplet has routable IPv6 configured.
+vpn_enable_ipv6: false
+
+# Avoid unbounded OS upgrades on every Ansible run.
+# Set to true only when you intentionally want to upgrade all OS packages.
+system_upgrade_packages: false
+
+# ==============================================================================
+# Firewall & SSH settings
+# ==============================================================================
+ssh_port: 22
+
+# Optional list of management CIDRs allowed to reach SSH (e.g. ["203.0.113.5/32"]).
+# Empty list allows SSH from any source (default to prevent accidental lockouts).
+ssh_allowed_cidrs: []
+
+# External network interface for DOCKER-USER ingress filtering.
+# Leave empty to auto-detect from ansible_default_ipv4.interface.
+firewall_external_interface: ""
+
+# Install defense-in-depth DOCKER-USER rules blocking unsolicited external traffic
+# to containers except the WireGuard UDP port.
+firewall_enable_docker_user: true
+
+# Opt-in SSH daemon hardening drop-in (/etc/ssh/sshd_config.d/99-vpn-hardening.conf).
+# Disables password authentication and restricts root login to prohibit-password (keys only).
+# Keep false until you have confirmed SSH key login works!
+ssh_harden_config: false
+
+# ==============================================================================
+# WireGuard (wg-easy v15) settings
+# ==============================================================================
+wg_easy_image: "ghcr.io/wg-easy/wg-easy:15"
+
+# Public UDP port for WireGuard.
+# 443/udp helps bypass restrictive hotel/public Wi-Fi firewalls (use 51820 if preferred).
+wg_port: 443
+wg_interface: "wg0"
+
+# VPN client tunnel subnets (used on initial wg-easy bootstrap).
+# wg-easy v15 requires both IPv4 and IPv6 CIDRs when customizing subnets during INIT.
+wg_ipv4_cidr: "10.8.0.0/24"
+wg_ipv6_cidr: "fdcc:ad94:bacf:61a4::/64"
+
+# Default AllowedIPs pushed to new WireGuard clients.
+# When vpn_enable_ipv6 is true and this is "0.0.0.0/0", "::/0" is appended automatically.
+wg_allowed_ips: "0.0.0.0/0"
+
+# Bind wg-easy Web UI strictly to loopback by default (reach via SSH tunnel or VPN).
+# NEVER bind plain HTTP to 0.0.0.0 on a public VPS.
+wg_easy_ui_bind_ip: "127.0.0.1"
+wg_easy_ui_port: 51821
+
+# wg-easy v15 requires INSECURE=true when accessed over plain HTTP (SSH tunnel / VPN).
+# Set to false if placing wg-easy behind a TLS-terminating reverse proxy.
+wg_easy_insecure: true
+
+# Initial admin username created during unattended bootstrap.
+wg_easy_admin_username: "vpnadmin"
+
+# Initial admin password. Leave empty to auto-generate a strong random 32-char secret
+# persisted on the target host at {{ vpn_stack_dir }}/secrets/wg_easy_admin_password (0600),
+# or supply via Ansible Vault in group_vars/all/vault.yml.
+wg_easy_admin_password: ""
+
+# ==============================================================================
+# Pi-hole v6 settings
+# ==============================================================================
+pihole_image: "pihole/pihole:2026.12.0"
+
+# Bind Pi-hole Web UI strictly to loopback by default (reach via SSH tunnel or VPN).
+# Port 53 is NEVER published to the host; VPN clients query Pi-hole across the private Docker bridge.
+pihole_ui_bind_ip: "127.0.0.1"
+pihole_ui_port: 8080
+
+# Pi-hole Web UI / API password. Leave empty to auto-generate a strong random 32-char secret
+# persisted on the target host at {{ vpn_stack_dir }}/secrets/pihole_api_password (0600),
+# or supply via Ansible Vault in group_vars/all/vault.yml.
+pihole_api_password: ""
+
+# Enable or disable Pi-hole DNS query logging (FTLCONF_dns_queryLogging).
+pihole_query_logging: true
+
+# Leave false when using Unbound (Unbound performs DNSSEC validation upstream).
+pihole_dnssec: false
+
+# Disable per-client rate limiting (0/0) because wg-easy NATs VPN clients behind a single bridge IP.
+# Safe because Pi-hole port 53 is unreachable from the public internet.
+pihole_rate_limit_count: 0
+pihole_rate_limit_interval: 0
+
+# ==============================================================================
+# Unbound DNS upstream settings
+# ==============================================================================
+unbound_image: "klutchell/unbound:latest"
+
+# "recursive" (default): direct DNSSEC-validating recursion to authoritative root servers
+#                        (zero third-party DNS provider trust).
+# "dot":                 forward queries over DNS-over-TLS (port 853) to unbound_dot_upstreams.
+unbound_mode: "recursive"
+
+# Used only when unbound_mode == "dot".
+unbound_dot_upstreams:
+  - "9.9.9.9@853#dns.quad9.net"
+  - "149.112.112.112@853#dns.quad9.net"
+  - "1.1.1.1@853#cloudflare-dns.com"
+  - "1.0.0.1@853#cloudflare-dns.com"
+
+# ==============================================================================
+# Private Docker bridge network (static container IPs)
+# ==============================================================================
+vpn_docker_network_name: "vpn_net"
+vpn_docker_subnet_v4: "10.42.42.0/24"
+vpn_docker_gateway_v4: "10.42.42.1"
+vpn_docker_subnet_v6: "fdcc:ad94:bacf:61a3::/64"
+
+vpn_wg_easy_ip_v4: "10.42.42.2"
+vpn_wg_easy_ip_v6: "fdcc:ad94:bacf:61a3::2"
+vpn_pihole_ip_v4: "10.42.42.3"
+vpn_pihole_ip_v6: "fdcc:ad94:bacf:61a3::3"
+vpn_unbound_ip_v4: "10.42.42.4"
+vpn_unbound_ip_v6: "fdcc:ad94:bacf:61a3::4"
+
+# ==============================================================================
+# Legacy backup / migration defaults
+# ==============================================================================
+legacy_backup_dir: /root/vpn-legacy-backup
+legacy_stop_services: false

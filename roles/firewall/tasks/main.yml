@@ -1,0 +1,26 @@
+---
+- name: Determine external network interface for firewall rules
+  ansible.builtin.set_fact:
+    firewall_ext_if: >-
+      {{ firewall_external_interface
+         if (firewall_external_interface | length > 0)
+         else (ansible_default_ipv4.interface | default('')) }}
+
+- name: Verify external network interface was resolved
+  ansible.builtin.assert:
+    that:
+      - firewall_ext_if | length > 0
+    fail_msg: >-
+      Could not auto-detect external network interface.
+      Set firewall_external_interface explicitly in group_vars or host_vars.
+
+- name: Configure UFW firewall on Debian/Ubuntu
+  ansible.builtin.include_tasks: ufw.yml
+  when: ansible_os_family == 'Debian'
+
+- name: Configure firewalld on AlmaLinux/Rocky
+  ansible.builtin.include_tasks: firewalld.yml
+  when: ansible_os_family == 'RedHat'
+
+- name: Flush firewall handlers
+  ansible.builtin.meta: flush_handlers

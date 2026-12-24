@@ -1,0 +1,12 @@
+---
+profile: production
+
+exclude_paths:
+  - .git/
+  - .github/
+  - .venv/
+  - docs/
+
+warn_list:
+  - experimental
+  - yaml[line-length]

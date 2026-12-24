@@ -1,0 +1,235 @@
+---
+- name: Validate Unbound upstream mode setting
+  ansible.builtin.assert:
+    that:
+      - unbound_mode in ['recursive', 'dot']
+    fail_msg: "Invalid unbound_mode '{{ unbound_mode }}'. Supported values: 'recursive', 'dot'."
+
+- name: Resolve effective public VPN endpoint and AllowedIPs
+  ansible.builtin.set_fact:
+    vpn_stack_effective_public_host: >-
+      {{ vpn_public_host
+         if (vpn_public_host | length > 0)
+         else (ansible_host | default(ansible_default_ipv4.address | default(''))) }}
+    vpn_stack_effective_allowed_ips: >-
+      {{ '0.0.0.0/0,::/0'
+         if (vpn_enable_ipv6 | bool and wg_allowed_ips == '0.0.0.0/0')
+         else wg_allowed_ips }}
+
+- name: Verify public VPN host was resolved
+  ansible.builtin.assert:
+    that:
+      - vpn_stack_effective_public_host | length > 0
+    fail_msg: >-
+      Could not determine public host for WireGuard clients.
+      Set vpn_public_host in group_vars or host_vars.
+
+- name: Create VPN stack directory layout
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - path: "{{ vpn_stack_dir }}"
+      mode: "0750"
+    - path: "{{ vpn_stack_dir }}/secrets"
+      mode: "0700"
+    - path: "{{ vpn_stack_dir }}/unbound"
+      mode: "0755"
+    - path: "{{ vpn_stack_dir }}/data"
+      mode: "0750"
+    - path: "{{ vpn_stack_dir }}/data/wg-easy"
+      mode: "0700"
+    - path: "{{ vpn_stack_dir }}/data/pihole"
+      mode: "0755"
+    - path: "{{ vpn_stack_dir }}/data/pihole/etc-pihole"
+      mode: "0755"
+
+- name: Check whether persisted secret files already exist
+  ansible.builtin.stat:
+    path: "{{ vpn_stack_dir }}/secrets/{{ item }}"
+  register: vpn_stack_secret_stats
+  loop:
+    - wg_easy_admin_password
+    - pihole_api_password
+
+- name: Persist user-supplied wg-easy admin password
+  ansible.builtin.copy:
+    content: "{{ wg_easy_admin_password }}\n"
+    dest: "{{ vpn_stack_dir }}/secrets/wg_easy_admin_password"
+    owner: root
+    group: root
+    mode: "0600"
+  when: wg_easy_admin_password | length > 0
+  no_log: true
+
+- name: Generate strong random wg-easy admin password on first run
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - >-
+        import os, secrets, string;
+        alphabet = string.ascii_letters + string.digits;
+        pw = ''.join(secrets.choice(alphabet) for _ in range(32));
+        fd = os.open('{{ vpn_stack_dir }}/secrets/wg_easy_admin_password', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600);
+        os.write(fd, (pw + '\n').encode());
+        os.close(fd)
+    creates: "{{ vpn_stack_dir }}/secrets/wg_easy_admin_password"
+  when:
+    - wg_easy_admin_password | length == 0
+    - not vpn_stack_secret_stats.results[0].stat.exists
+  no_log: true
+
+- name: Persist user-supplied Pi-hole API password
+  ansible.builtin.copy:
+    content: "{{ pihole_api_password }}\n"
+    dest: "{{ vpn_stack_dir }}/secrets/pihole_api_password"
+    owner: root
+    group: root
+    mode: "0600"
+  when: pihole_api_password | length > 0
+  no_log: true
+
+- name: Generate strong random Pi-hole API password on first run
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - >-
+        import os, secrets, string;
+        alphabet = string.ascii_letters + string.digits;
+        pw = ''.join(secrets.choice(alphabet) for _ in range(32));
+        fd = os.open('{{ vpn_stack_dir }}/secrets/pihole_api_password', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600);
+        os.write(fd, (pw + '\n').encode());
+        os.close(fd)
+    creates: "{{ vpn_stack_dir }}/secrets/pihole_api_password"
+  when:
+    - pihole_api_password | length == 0
+    - not vpn_stack_secret_stats.results[1].stat.exists
+  no_log: true
+
+- name: Read persisted wg-easy admin password
+  ansible.builtin.slurp:
+    src: "{{ vpn_stack_dir }}/secrets/wg_easy_admin_password"
+  register: vpn_stack_wg_password_raw
+  no_log: true
+
+- name: Read persisted Pi-hole API password
+  ansible.builtin.slurp:
+    src: "{{ vpn_stack_dir }}/secrets/pihole_api_password"
+  register: vpn_stack_pihole_password_raw
+  no_log: true
+
+- name: Store resolved passwords as internal facts
+  ansible.builtin.set_fact:
+    vpn_stack_resolved_wg_password: "{{ vpn_stack_wg_password_raw.content | b64decode | trim }}"
+    vpn_stack_resolved_pihole_password: "{{ vpn_stack_pihole_password_raw.content | b64decode | trim }}"
+  no_log: true
+
+- name: Render Unbound custom configuration
+  ansible.builtin.template:
+    src: unbound.conf.j2
+    dest: "{{ vpn_stack_dir }}/unbound/vpn-stack.conf"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart unbound container
+
+- name: Render Docker Compose environment file (mode 0600)
+  ansible.builtin.template:
+    src: env.j2
+    dest: "{{ vpn_stack_dir }}/.env"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+
+- name: Render steady-state docker-compose.yml
+  ansible.builtin.template:
+    src: docker-compose.yml.j2
+    dest: "{{ vpn_stack_dir }}/docker-compose.yml"
+    owner: root
+    group: root
+    mode: "0640"
+
+- name: Check whether wg-easy v15 database already exists
+  ansible.builtin.stat:
+    path: "{{ vpn_stack_dir }}/data/wg-easy/wg-easy.db"
+  register: vpn_stack_wg_db_stat
+
+- name: Bootstrap VPN stack with one-time wg-easy v15 INIT override
+  when: not vpn_stack_wg_db_stat.stat.exists
+  block:
+    - name: Render one-time docker-compose.init.yml for wg-easy unattended setup
+      ansible.builtin.template:
+        src: docker-compose.init.yml.j2
+        dest: "{{ vpn_stack_dir }}/docker-compose.init.yml"
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true
+
+    - name: Start VPN stack for initial wg-easy bootstrap
+      community.docker.docker_compose_v2:
+        project_src: "{{ vpn_stack_dir }}"
+        files:
+          - docker-compose.yml
+          - docker-compose.init.yml
+        state: present
+        pull: missing
+        remove_orphans: true
+      no_log: true
+
+    - name: Wait for wg-easy SQLite database to be initialized
+      ansible.builtin.wait_for:
+        path: "{{ vpn_stack_dir }}/data/wg-easy/wg-easy.db"
+        state: present
+        timeout: 90
+
+    - name: Wait for wg-easy Web UI to accept local connections
+      ansible.builtin.wait_for:
+        host: "{{ '127.0.0.1' if wg_easy_ui_bind_ip == '0.0.0.0' else wg_easy_ui_bind_ip }}"
+        port: "{{ wg_easy_ui_port }}"
+        state: started
+        delay: 2
+        timeout: 90
+  always:
+    - name: Remove one-time docker-compose.init.yml so INIT_PASSWORD does not linger
+      ansible.builtin.file:
+        path: "{{ vpn_stack_dir }}/docker-compose.init.yml"
+        state: absent
+
+- name: Ensure one-time docker-compose.init.yml is absent on steady-state runs
+  ansible.builtin.file:
+    path: "{{ vpn_stack_dir }}/docker-compose.init.yml"
+    state: absent
+
+- name: Ensure VPN stack is running cleanly without INIT_PASSWORD in container env
+  community.docker.docker_compose_v2:
+    project_src: "{{ vpn_stack_dir }}"
+    files:
+      - docker-compose.yml
+    state: present
+    pull: missing
+    remove_orphans: true
+
+- name: Flush VPN stack handlers
+  ansible.builtin.meta: flush_handlers
+
+- name: Display deployment access instructions (without printing secrets)
+  ansible.builtin.debug:
+    msg:
+      - "VPN stack deployed to {{ vpn_stack_dir }}."
+      - "WireGuard public endpoint: {{ vpn_stack_effective_public_host }}:{{ wg_port }}/udp"
+      - >-
+        SSH tunnel for admin UIs:
+        ssh -L {{ wg_easy_ui_port }}:127.0.0.1:{{ wg_easy_ui_port }}
+        -L {{ pihole_ui_port }}:127.0.0.1:{{ pihole_ui_port }}
+        {{ ansible_user | default('root') }}@{{ vpn_stack_effective_public_host }}
+      - "  wg-easy UI (via tunnel): http://127.0.0.1:{{ wg_easy_ui_port }}  (user: {{ wg_easy_admin_username }})"
+      - "  Pi-hole UI (via tunnel): http://127.0.0.1:{{ pihole_ui_port }}/admin"
+      - "VPN-internal URLs (once connected): http://{{ vpn_wg_easy_ip_v4 }}:51821 and http://{{ vpn_pihole_ip_v4 }}/admin"
+      - "Persisted secrets (0600): {{ vpn_stack_dir }}/secrets/wg_easy_admin_password and {{ vpn_stack_dir }}/secrets/pihole_api_password"

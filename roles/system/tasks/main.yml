@@ -1,0 +1,139 @@
+---
+- name: Validate supported CPU architecture
+  ansible.builtin.assert:
+    that:
+      - ansible_architecture in ['x86_64', 'aarch64']
+    fail_msg: >-
+      Unsupported architecture '{{ ansible_architecture }}'.
+      Supported architectures: x86_64 (amd64), aarch64 (arm64).
+    success_msg: "Architecture '{{ ansible_architecture }}' is supported."
+
+- name: Validate supported operating system and release
+  ansible.builtin.assert:
+    that:
+      - >-
+        (ansible_distribution == 'Ubuntu' and ansible_distribution_version in ['24.04', '26.04']) or
+        (ansible_distribution == 'Debian' and ansible_distribution_major_version in ['12', '13']) or
+        (ansible_distribution in ['AlmaLinux', 'Rocky'] and ansible_distribution_major_version in ['9', '10'])
+    fail_msg: >-
+      Unsupported OS '{{ ansible_distribution }} {{ ansible_distribution_version }}'.
+      Supported: Ubuntu 24.04/26.04, Debian 12/13, AlmaLinux 9/10, Rocky Linux 9/10.
+    success_msg: "OS '{{ ansible_distribution }} {{ ansible_distribution_version }}' is supported."
+
+- name: Install baseline packages on Debian/Ubuntu
+  ansible.builtin.apt:
+    name:
+      - ca-certificates
+      - curl
+      - gnupg
+      - python3
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+  when: ansible_os_family == 'Debian'
+
+- name: Install baseline packages on AlmaLinux/Rocky
+  ansible.builtin.dnf:
+    name:
+      - ca-certificates
+      - gnupg2
+      - python3
+    state: present
+  when: ansible_os_family == 'RedHat'
+
+- name: Upgrade OS packages when explicitly opted in (Debian/Ubuntu)
+  ansible.builtin.apt:
+    upgrade: safe
+    update_cache: true
+    cache_valid_time: 3600
+  when:
+    - system_upgrade_packages | bool
+    - ansible_os_family == 'Debian'
+
+- name: Upgrade OS packages when explicitly opted in (AlmaLinux/Rocky)
+  ansible.builtin.dnf:
+    name: "*"
+    state: latest # noqa: package-latest
+  when:
+    - system_upgrade_packages | bool
+    - ansible_os_family == 'RedHat'
+
+- name: Configure IPv4 kernel sysctl settings for VPN routing
+  ansible.posix.sysctl:
+    name: "{{ item.name }}"
+    value: "{{ item.value }}"
+    sysctl_file: /etc/sysctl.d/99-vpn-stack.conf
+    sysctl_set: true
+    state: present
+    reload: true
+  loop:
+    - name: net.ipv4.ip_forward
+      value: "1"
+    - name: net.ipv4.conf.all.src_valid_mark
+      value: "1"
+
+- name: Configure IPv6 kernel forwarding sysctl when IPv6 is enabled
+  ansible.posix.sysctl:
+    name: "{{ item.name }}"
+    value: "{{ item.value }}"
+    sysctl_file: /etc/sysctl.d/99-vpn-stack.conf
+    sysctl_set: true
+    state: present
+    reload: true
+  loop:
+    - name: net.ipv6.conf.all.forwarding
+      value: "1"
+    - name: net.ipv6.conf.default.forwarding
+      value: "1"
+  when: vpn_enable_ipv6 | bool
+
+- name: Attempt to load WireGuard kernel module
+  community.general.modprobe:
+    name: wireguard
+    state: present
+  register: system_wg_modprobe
+  failed_when: false
+
+- name: Persist WireGuard kernel module across reboots when loadable
+  ansible.builtin.copy:
+    content: "wireguard\n"
+    dest: /etc/modules-load.d/wireguard.conf
+    owner: root
+    group: root
+    mode: "0644"
+  when: system_wg_modprobe is succeeded
+
+- name: Verify SSH authorized_keys exists before hardening SSH daemon
+  ansible.builtin.stat:
+    path: "{{ '/root/.ssh/authorized_keys' if ansible_user_id == 'root' else (ansible_env.HOME ~ '/.ssh/authorized_keys') }}"
+  register: system_ssh_authorized_keys
+  when: ssh_harden_config | bool
+
+- name: Abort SSH hardening if no authorized_keys file is present
+  ansible.builtin.assert:
+    that:
+      - system_ssh_authorized_keys.stat.exists
+      - system_ssh_authorized_keys.stat.size > 0
+    fail_msg: >-
+      Refusing to disable SSH password authentication because no non-empty
+      authorized_keys file was found for the current SSH user.
+  when: ssh_harden_config | bool
+
+- name: Ensure /etc/ssh/sshd_config.d directory exists
+  ansible.builtin.file:
+    path: /etc/ssh/sshd_config.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: ssh_harden_config | bool
+
+- name: Deploy opt-in SSH hardening drop-in configuration
+  ansible.builtin.template:
+    src: 99-vpn-hardening.conf.j2
+    dest: /etc/ssh/sshd_config.d/99-vpn-hardening.conf
+    owner: root
+    group: root
+    mode: "0600"
+  notify: Validate and reload sshd
+  when: ssh_harden_config | bool

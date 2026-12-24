@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Managed by Ansible - defense-in-depth DOCKER-USER filtering for Enterprise Linux.
+# Keeps Docker's native firewalld docker zone intact while blocking unsolicited
+# ingress on the external interface except the configured WireGuard UDP port.
+set -euo pipefail
+
+EXT_IF="{{ firewall_ext_if }}"
+WG_PORT="{{ wg_port }}"
+
+apply_rules() {
+  local ipt_bin="$1"
+  if ! command -v "${ipt_bin}" >/dev/null 2>&1; then
+    return 0
+  fi
+  if ! "${ipt_bin}" -nL DOCKER-USER >/dev/null 2>&1; then
+    return 0
+  fi
+
+  "${ipt_bin}" -F DOCKER-USER
+  "${ipt_bin}" -A DOCKER-USER -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN
+  "${ipt_bin}" -A DOCKER-USER ! -i "${EXT_IF}" -j RETURN
+  "${ipt_bin}" -A DOCKER-USER -i "${EXT_IF}" -p udp --dport "${WG_PORT}" -j RETURN
+  "${ipt_bin}" -A DOCKER-USER -i "${EXT_IF}" -j DROP
+  "${ipt_bin}" -A DOCKER-USER -j RETURN
+}
+
+apply_rules iptables
+{% if vpn_enable_ipv6 | bool %}
+apply_rules ip6tables
+{% endif %}
