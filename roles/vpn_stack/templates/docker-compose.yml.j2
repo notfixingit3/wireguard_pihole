@@ -30,8 +30,6 @@ services:
     container_name: pihole
     hostname: pihole
     restart: unless-stopped
-    security_opt:
-      - no-new-privileges:true
     depends_on:
       unbound:
         condition: service_healthy

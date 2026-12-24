@@ -1,0 +1,4 @@
+# Pre-rewrite legacy commit (2023-10-18) that committed a static SESSION_SECRET in vars/vars.yml.
+# That file was permanently removed in the v2.0.0 rewrite; ignoring only this historical
+# commit fingerprint allows gitleaks to scan full git history for any new leaks.
+a1d2319b1cf48364acf62df13dcd8d73a0b457b8:vars/vars.yml:generic-api-key:15

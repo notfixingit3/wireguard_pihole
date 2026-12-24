@@ -1,0 +1,16 @@
+---
+# Optional Ansible Vault overrides.
+# To supply your own passwords instead of auto-generating them on the target host:
+#   cp inventory/group_vars/all/vault.yml.example inventory/group_vars/all/vault.yml
+#   ansible-vault encrypt inventory/group_vars/all/vault.yml
+#   ansible-playbook site.yml --ask-vault-pass
+#
+# Never commit an unencrypted vault.yml! (inventory/group_vars/*/vault.yml is gitignored.)
+#
+# Note: wg_easy_admin_password is ONLY applied during initial wg-easy bootstrap
+# (before wg-easy.db completes setup). Changing it in Vault later will NOT update
+# an already-initialized wg-easy database; change the password in the wg-easy Web UI instead.
+# Changing pihole_api_password in Vault and re-running site.yml DOES update Pi-hole's password.
+
+wg_easy_admin_password: "CHANGE_ME_USE_LONG_RANDOM_PASSWORD"
+pihole_api_password: "CHANGE_ME_USE_LONG_RANDOM_PASSWORD"

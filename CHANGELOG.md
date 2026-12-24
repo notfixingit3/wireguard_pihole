@@ -7,22 +7,24 @@ All notable changes to this project are documented in this file.
 Full architectural rewrite from bare-metal Ansible tasks to a hardened Ansible + Docker Compose v2 stack.
 
 ### Added
-- Structured Ansible layout: `ansible.cfg`, `site.yml`, `collections/requirements.yml`, `inventory/hosts.ini.example`, `group_vars/all/main.yml`, `group_vars/all/vault.yml.example`, and modular roles (`system`, `docker`, `firewall`, `vpn_stack`).
+- Structured Ansible layout: `ansible.cfg`, `site.yml`, `collections/requirements.yml`, `inventory/hosts.ini.example`, `inventory/group_vars/all/main.yml`, `inventory/group_vars/all/vault.yml.example`, and modular roles (`system`, `docker`, `firewall`, `vpn_stack`).
+- Placing `group_vars` under `inventory/group_vars/all/` ensures standalone playbooks (`playbooks/deploy.yml`, `playbooks/migrate_backup.yml`, `playbooks/update.yml`) and repo-root `site.yml` all load defaults consistently.
 - Docker Compose v2 stack on an isolated private bridge network (`10.42.42.0/24`) with static IPs (no `network_mode: host`):
-  - `ghcr.io/wg-easy/wg-easy:15` with automated one-time unattended bootstrap (`docker-compose.init.yml` removed immediately after SQLite DB initialization).
-  - `pihole/pihole` (v6) configured via native `FTLCONF_*` environment variables (`FTLCONF_webserver_api_password`, `FTLCONF_dns_upstreams`, `FTLCONF_dns_listeningMode`, `FTLCONF_dns_rateLimit_count`, `FTLCONF_dns_rateLimit_interval`, `FTLCONF_dns_queryLogging`, `FTLCONF_dns_dnssec`).
-  - `klutchell/unbound` multi-arch distroless validating recursive DNS resolver (plus optional `unbound_mode: "dot"` DNS-over-TLS mode).
-- Multi-distro, multi-arch (`amd64` + `arm64`) support: Ubuntu 24.04 & 26.04, Debian 12 & 13, AlmaLinux 9 & 10, Rocky Linux 9 & 10.
+  - `ghcr.io/wg-easy/wg-easy:15` with SQLite setup-state detection (`general_table.setup_step == 0`, `users_table` count), `ListenPort` drift assertion against `wg_port`, and one-time unattended bootstrap (`docker-compose.init.yml` removed immediately after `/api/setup/status` reports `done: true`).
+  - `pihole/pihole:2026.12.0` (v6) configured via native `FTLCONF_*` environment variables (`FTLCONF_webserver_api_password`, `FTLCONF_dns_upstreams`, `FTLCONF_dns_listeningMode`, `FTLCONF_dns_rateLimit_count`, `FTLCONF_dns_rateLimit_interval`, `FTLCONF_dns_queryLogging`, `FTLCONF_dns_dnssec`).
+  - `klutchell/unbound:1.26.3` pinned multi-arch distroless validating recursive DNS resolver (plus optional `unbound_mode: "dot"` DNS-over-TLS mode).
+- Multi-distro, multi-arch (`amd64` + `arm64`) support: Ubuntu 24.04 & 26.04, Debian 12 & 13, AlmaLinux 9 & 10, Rocky Linux 9 & 10, with overridable `docker_apt_suite` and upstream Release HEAD pre-check on Debian/Ubuntu.
 - Hardened security defaults:
   - Only WireGuard UDP (`wg_port`, default `443`) and SSH (`ssh_port`, default `22`) are exposed publicly.
   - Pi-hole port `53` is never published to the host.
-  - Both admin UIs (`wg-easy` and Pi-hole) bind strictly to `127.0.0.1`.
-  - `DOCKER-USER` defense-in-depth ingress filtering for both UFW and Enterprise Linux (`firewalld` + `vpn-docker-user.service`) while preserving Docker's `firewalld` `docker` zone and SELinux enforcing mode.
-  - Auto-generated 32-character random secrets persisted on target (`0600`) or Ansible Vault overrides, with `no_log: true` on all secret tasks.
-  - Opt-in SSH key-only hardening (`ssh_harden_config`) with `authorized_keys` safety guard.
-- Non-destructive legacy backup & migration helper (`playbooks/migrate_backup.yml`) and full migration/rollback guide (`docs/migration.md`).
-- Day-2 update playbook (`playbooks/update.yml`) for pulling updated images and refreshing Pi-hole gravity.
-- GitHub Actions CI workflow (`.github/workflows/ci.yml`) running `yamllint`, `ansible-lint`, `ansible-playbook --syntax-check`, rendered `docker compose config` validation, and `gitleaks` secret scanning.
+  - Both admin UIs (`wg-easy` and Pi-hole) are asserted loopback-only (`127.0.0.1` / `::1`) unless `vpn_allow_non_loopback_ui: true` is explicitly set.
+  - Fail-closed `DOCKER-USER` defense-in-depth ingress filtering for both UFW and Enterprise Linux (`firewalld` + `iptables-nft` + `vpn-docker-user.service` with retry, `DROP`-rule verification, and `firewalld` reload propagation) while preserving Docker's `firewalld` `docker` zone and host SELinux enforcing mode.
+  - Legacy bare-metal host safety gate (`vpn_allow_legacy_host: false`) blocking accidental deployment over unmigrated droplets.
+  - Auto-generated 32-character random secrets persisted on target (`0600`) or Ansible Vault overrides, with `no_log: true` on secret tasks, proper `.env` single-quoting and `to_json` YAML escaping, and no post-bootstrap regeneration of deleted `wg_easy_admin_password` files.
+  - Opt-in SSH key-only hardening (`00-vpn-hardening.conf` taking precedence over `50-cloud-init.conf`) verifying the actual SSH login user's `authorized_keys` via `getent` and validating `sshd -t` with automatic rollback on error.
+- Non-destructive legacy backup & migration helper (`playbooks/migrate_backup.yml`) with firewall config/status snapshots, consistent SQLite `gravity.db` snapshots, `.path` + `.service` unit handling, and full migration/rollback guide (`docs/migration.md`).
+- Day-2 update playbook (`playbooks/update.yml`) for pulling updated image digests and refreshing Pi-hole gravity.
+- GitHub Actions CI workflow (`.github/workflows/ci.yml`) with pinned tool versions running `yamllint`, `ansible-inventory` var-loading verification, `ansible-lint`, `ansible-playbook --syntax-check`, rendered `docker compose config` and `.env` password-escaping tests, `unbound-checkconf` inside `klutchell/unbound:1.26.3`, `shellcheck`, and pinned `gitleaks` (working tree + git history via `.gitleaksignore` for the deleted 2023 legacy secret commit).
 
 ### Removed
 - Obsolete bare-metal `ngoduykhanh/wireguard-ui` v0.6.2 install, systemd units, and Nginx reverse-proxy templates.

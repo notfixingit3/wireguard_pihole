@@ -1,7 +1,9 @@
 ---
-- name: Ensure firewalld is installed on AlmaLinux/Rocky
+- name: Ensure firewalld and iptables-nft are installed on AlmaLinux/Rocky
   ansible.builtin.dnf:
-    name: firewalld
+    name:
+      - firewalld
+      - iptables-nft
     state: present
 
 - name: Ensure firewalld service is enabled and running
@@ -29,6 +31,7 @@
     immediate: true
     state: enabled
   when: ssh_allowed_cidrs | length == 0
+  notify: Restart vpn-docker-user
 
 - name: Allow SSH only from configured management CIDRs in firewalld
   ansible.posix.firewalld:
@@ -42,6 +45,7 @@
     state: enabled
   loop: "{{ ssh_allowed_cidrs }}"
   when: ssh_allowed_cidrs | length > 0
+  notify: Restart vpn-docker-user
 
 - name: Disable unrestricted ssh service in firewalld when ssh_allowed_cidrs is configured
   ansible.posix.firewalld:
@@ -51,6 +55,7 @@
     immediate: true
     state: disabled
   when: ssh_allowed_cidrs | length > 0
+  notify: Restart vpn-docker-user
 
 - name: Disable unrestricted SSH port rule in firewalld when ssh_allowed_cidrs is configured
   ansible.posix.firewalld:
@@ -60,6 +65,7 @@
     immediate: true
     state: disabled
   when: ssh_allowed_cidrs | length > 0
+  notify: Restart vpn-docker-user
 
 - name: Allow WireGuard UDP port publicly in firewalld
   ansible.posix.firewalld:
@@ -68,6 +74,7 @@
     permanent: true
     immediate: true
     state: enabled
+  notify: Restart vpn-docker-user
 
 - name: Deploy DOCKER-USER defense-in-depth helper script on AlmaLinux/Rocky
   ansible.builtin.template:

@@ -22,6 +22,8 @@ inventory/hosts.yml
 inventory/hosts
 
 # Secrets, vaults, credentials, and keys
+inventory/group_vars/*/vault.yml
+inventory/host_vars/*/vault.yml
 group_vars/*/vault.yml
 host_vars/*/vault.yml
 **/vault.yml

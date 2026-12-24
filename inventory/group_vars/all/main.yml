@@ -7,6 +7,7 @@ vpn_timezone: UTC
 
 # Public hostname or IP written into generated WireGuard client configs (INIT_HOST).
 # Leave empty to default to inventory ansible_host (or ansible_default_ipv4.address).
+# NOTE: Applied only on initial wg-easy bootstrap; change in wg-easy Admin UI afterward.
 vpn_public_host: ""
 
 # Enable IPv6 inside the Docker bridge and WireGuard VPN.
@@ -17,6 +18,15 @@ vpn_enable_ipv6: false
 # Set to true only when you intentionally want to upgrade all OS packages.
 system_upgrade_packages: false
 
+# Safety gate: refuse to deploy on hosts where legacy bare-metal WireGuard/Pi-hole
+# files or services are detected unless explicitly acknowledged after running
+# playbooks/migrate_backup.yml.
+vpn_allow_legacy_host: false
+
+# Optional override for Docker's APT suite codename on Debian/Ubuntu (e.g. "noble").
+# Leave empty to use ansible_distribution_release (noble, resolute, bookworm, trixie).
+docker_apt_suite: ""
+
 # ==============================================================================
 # Firewall & SSH settings
 # ==============================================================================
@@ -24,6 +34,8 @@ ssh_port: 22
 
 # Optional list of management CIDRs allowed to reach SSH (e.g. ["203.0.113.5/32"]).
 # Empty list allows SSH from any source (default to prevent accidental lockouts).
+# WARNING: When non-empty, ensure your Ansible control host's current public IP
+# is included, or you will lock yourself out on the next SSH connection!
 ssh_allowed_cidrs: []
 
 # External network interface for DOCKER-USER ingress filtering.
@@ -34,7 +46,7 @@ firewall_external_interface: ""
 # to containers except the WireGuard UDP port.
 firewall_enable_docker_user: true
 
-# Opt-in SSH daemon hardening drop-in (/etc/ssh/sshd_config.d/99-vpn-hardening.conf).
+# Opt-in SSH daemon hardening drop-in (/etc/ssh/sshd_config.d/00-vpn-hardening.conf).
 # Disables password authentication and restricts root login to prohibit-password (keys only).
 # Keep false until you have confirmed SSH key login works!
 ssh_harden_config: false
@@ -46,15 +58,21 @@ wg_easy_image: "ghcr.io/wg-easy/wg-easy:15"
 
 # Public UDP port for WireGuard.
 # 443/udp helps bypass restrictive hotel/public Wi-Fi firewalls (use 51820 if preferred).
+# NOTE: INIT_PORT sets WireGuard's ListenPort only on initial bootstrap. Changing wg_port
+# on an already-initialized host requires updating Admin -> Interface -> Port in the
+# wg-easy Web UI first so ListenPort matches the Docker port mapping.
 wg_port: 443
 wg_interface: "wg0"
 
-# VPN client tunnel subnets (used on initial wg-easy bootstrap).
+# VPN client tunnel subnets (applied on initial wg-easy bootstrap only).
 # wg-easy v15 requires both IPv4 and IPv6 CIDRs when customizing subnets during INIT.
 wg_ipv4_cidr: "10.8.0.0/24"
 wg_ipv6_cidr: "fdcc:ad94:bacf:61a4::/64"
 
-# Default AllowedIPs pushed to new WireGuard clients.
+# Default AllowedIPs pushed to new WireGuard clients (initial bootstrap only).
+# Full tunnel ("0.0.0.0/0") automatically routes DNS to Pi-hole (10.42.42.3).
+# If configuring a split tunnel, you MUST include vpn_docker_subnet_v4 (e.g.
+# "10.8.0.0/24,10.42.42.0/24") so clients can still reach Pi-hole DNS.
 # When vpn_enable_ipv6 is true and this is "0.0.0.0/0", "::/0" is appended automatically.
 wg_allowed_ips: "0.0.0.0/0"
 
@@ -63,21 +81,29 @@ wg_allowed_ips: "0.0.0.0/0"
 wg_easy_ui_bind_ip: "127.0.0.1"
 wg_easy_ui_port: 51821
 
+# Safety gate: require loopback bind IPs (127.0.0.1 / ::1) for both admin UIs unless
+# explicitly overridden (e.g., when placing behind an internal reverse proxy).
+vpn_allow_non_loopback_ui: false
+
 # wg-easy v15 requires INSECURE=true when accessed over plain HTTP (SSH tunnel / VPN).
 # Set to false if placing wg-easy behind a TLS-terminating reverse proxy.
 wg_easy_insecure: true
 
-# Initial admin username created during unattended bootstrap.
+# Initial admin username created during unattended bootstrap (first boot only).
 wg_easy_admin_username: "vpnadmin"
 
-# Initial admin password. Leave empty to auto-generate a strong random 32-char secret
-# persisted on the target host at {{ vpn_stack_dir }}/secrets/wg_easy_admin_password (0600),
-# or supply via Ansible Vault in group_vars/all/vault.yml.
+# Initial admin password (first boot only). Leave empty to auto-generate a strong random
+# 32-char secret persisted on the target at {{ vpn_stack_dir }}/secrets/wg_easy_admin_password
+# (0600), or supply via Ansible Vault in inventory/group_vars/all/vault.yml.
+# Once wg-easy setup completes, this variable is not re-applied and deleted secret files
+# are not regenerated.
 wg_easy_admin_password: ""
 
 # ==============================================================================
 # Pi-hole v6 settings
 # ==============================================================================
+# Pinned date-based v6 tag for reproducible deployments. Bump and re-run site.yml or
+# playbooks/update.yml to upgrade (or set to "pihole/pihole:latest" for rolling updates).
 pihole_image: "pihole/pihole:2026.12.0"
 
 # Bind Pi-hole Web UI strictly to loopback by default (reach via SSH tunnel or VPN).
@@ -87,7 +113,7 @@ pihole_ui_port: 8080
 
 # Pi-hole Web UI / API password. Leave empty to auto-generate a strong random 32-char secret
 # persisted on the target host at {{ vpn_stack_dir }}/secrets/pihole_api_password (0600),
-# or supply via Ansible Vault in group_vars/all/vault.yml.
+# or supply via Ansible Vault in inventory/group_vars/all/vault.yml.
 pihole_api_password: ""
 
 # Enable or disable Pi-hole DNS query logging (FTLCONF_dns_queryLogging).
@@ -104,7 +130,8 @@ pihole_rate_limit_interval: 0
 # ==============================================================================
 # Unbound DNS upstream settings
 # ==============================================================================
-unbound_image: "klutchell/unbound:latest"
+# Pinned multi-arch version tag for reproducible deployments.
+unbound_image: "klutchell/unbound:1.26.3"
 
 # "recursive" (default): direct DNSSEC-validating recursion to authoritative root servers
 #                        (zero third-party DNS provider trust).

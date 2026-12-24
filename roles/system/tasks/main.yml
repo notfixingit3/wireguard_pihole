@@ -20,6 +20,9 @@
       Supported: Ubuntu 24.04/26.04, Debian 12/13, AlmaLinux 9/10, Rocky Linux 9/10.
     success_msg: "OS '{{ ansible_distribution }} {{ ansible_distribution_version }}' is supported."
 
+- name: Run legacy bare-metal host safety gate
+  ansible.builtin.include_tasks: legacy_preflight.yml
+
 - name: Install baseline packages on Debian/Ubuntu
   ansible.builtin.apt:
     name:
@@ -91,49 +94,89 @@
   community.general.modprobe:
     name: wireguard
     state: present
-  register: system_wg_modprobe
   failed_when: false
 
-- name: Persist WireGuard kernel module across reboots when loadable
+- name: Check whether WireGuard kernel module is active in /sys/module
+  ansible.builtin.stat:
+    path: /sys/module/wireguard
+  register: system_wg_module_stat
+
+- name: Persist WireGuard kernel module across reboots when present in kernel
   ansible.builtin.copy:
     content: "wireguard\n"
     dest: /etc/modules-load.d/wireguard.conf
     owner: root
     group: root
     mode: "0644"
-  when: system_wg_modprobe is succeeded
+  when: system_wg_module_stat.stat.exists
 
-- name: Verify SSH authorized_keys exists before hardening SSH daemon
-  ansible.builtin.stat:
-    path: "{{ '/root/.ssh/authorized_keys' if ansible_user_id == 'root' else (ansible_env.HOME ~ '/.ssh/authorized_keys') }}"
-  register: system_ssh_authorized_keys
+- name: Apply opt-in SSH daemon hardening safely
   when: ssh_harden_config | bool
+  block:
+    - name: Resolve SSH login user (do not rely on become root user)
+      ansible.builtin.set_fact:
+        system_ssh_login_user: >-
+          {{ ansible_user
+             if (ansible_user is defined and (ansible_user | length > 0))
+             else (ansible_facts.env.SUDO_USER | default('root')) }}
 
-- name: Abort SSH hardening if no authorized_keys file is present
-  ansible.builtin.assert:
-    that:
-      - system_ssh_authorized_keys.stat.exists
-      - system_ssh_authorized_keys.stat.size > 0
-    fail_msg: >-
-      Refusing to disable SSH password authentication because no non-empty
-      authorized_keys file was found for the current SSH user.
-  when: ssh_harden_config | bool
+    - name: Look up SSH login user home directory via passwd database
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ system_ssh_login_user }}"
 
-- name: Ensure /etc/ssh/sshd_config.d directory exists
-  ansible.builtin.file:
-    path: /etc/ssh/sshd_config.d
-    state: directory
-    owner: root
-    group: root
-    mode: "0755"
-  when: ssh_harden_config | bool
+    - name: Verify SSH authorized_keys exists for login user before hardening sshd
+      ansible.builtin.stat:
+        path: "{{ ansible_facts.getent_passwd[system_ssh_login_user][4] }}/.ssh/authorized_keys"
+      register: system_ssh_authorized_keys
 
-- name: Deploy opt-in SSH hardening drop-in configuration
-  ansible.builtin.template:
-    src: 99-vpn-hardening.conf.j2
-    dest: /etc/ssh/sshd_config.d/99-vpn-hardening.conf
-    owner: root
-    group: root
-    mode: "0600"
-  notify: Validate and reload sshd
-  when: ssh_harden_config | bool
+    - name: Abort SSH hardening if no authorized_keys file is present for login user
+      ansible.builtin.assert:
+        that:
+          - system_ssh_authorized_keys.stat.exists
+          - system_ssh_authorized_keys.stat.size > 0
+        fail_msg: >-
+          Refusing to disable SSH password authentication because no non-empty
+          authorized_keys file was found for SSH login user '{{ system_ssh_login_user }}'
+          at '{{ ansible_facts.getent_passwd[system_ssh_login_user][4] }}/.ssh/authorized_keys'.
+
+    - name: Ensure /etc/ssh/sshd_config.d directory exists
+      ansible.builtin.file:
+        path: /etc/ssh/sshd_config.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Remove legacy 99-vpn-hardening.conf drop-in if present
+      ansible.builtin.file:
+        path: /etc/ssh/sshd_config.d/99-vpn-hardening.conf
+        state: absent
+
+    - name: Deploy and validate 00-vpn-hardening.conf drop-in (precedes 50-cloud-init.conf)
+      block:
+        - name: Write 00-vpn-hardening.conf drop-in configuration
+          ansible.builtin.template:
+            src: 00-vpn-hardening.conf.j2
+            dest: /etc/ssh/sshd_config.d/00-vpn-hardening.conf
+            owner: root
+            group: root
+            mode: "0600"
+          notify: Reload ssh service
+
+        - name: Validate full sshd configuration before keeping drop-in
+          ansible.builtin.command:
+            cmd: sshd -t
+          changed_when: false
+      rescue:
+        - name: Roll back invalid 00-vpn-hardening.conf drop-in
+          ansible.builtin.file:
+            path: /etc/ssh/sshd_config.d/00-vpn-hardening.conf
+            state: absent
+
+        - name: Fail after rolling back invalid SSH hardening config
+          ansible.builtin.fail:
+            msg: "sshd -t validation failed; rolled back /etc/ssh/sshd_config.d/00-vpn-hardening.conf."
+
+    - name: Flush SSH reload handler immediately after validation
+      ansible.builtin.meta: flush_handlers

@@ -1,11 +1,4 @@
 ---
-- name: Validate and reload sshd
-  listen: Validate and reload sshd
-  ansible.builtin.command:
-    cmd: sshd -t
-  changed_when: false
-  notify: Reload ssh service
-
 - name: Reload ssh service
   ansible.builtin.systemd_service:
     name: "{{ 'ssh' if ansible_os_family == 'Debian' else 'sshd' }}"

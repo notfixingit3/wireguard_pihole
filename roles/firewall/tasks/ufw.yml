@@ -54,6 +54,7 @@
     path: /etc/ufw/after.rules
     marker: "# {mark} ANSIBLE MANAGED DOCKER-USER"
     state: "{{ 'present' if (firewall_enable_docker_user | bool) else 'absent' }}"
+    # NOTE: --dport {{ wg_port }} matches post-DNAT and relies on host port == container port.
     block: |
       *filter
       :DOCKER-USER - [0:0]
