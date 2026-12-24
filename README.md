@@ -87,7 +87,7 @@ Edit `inventory/hosts.ini` with your droplet's public IP/FQDN and SSH user.
 
 Review `inventory/group_vars/all/main.yml` and adjust as needed (timezone, `wg_port`, `vpn_public_host`, `ssh_allowed_cidrs`, `unbound_mode`, etc.).
 
-> **Lockout Warning (`ssh_allowed_cidrs`)**: If you set `ssh_allowed_cidrs` to a non-empty list, make sure your Ansible control host's current egress IP is included before running `site.yml`, or you will lock yourself out of SSH.
+> **Lockout Warning (`ssh_allowed_cidrs`)**: If you set `ssh_allowed_cidrs` to a non-empty list, make sure your Ansible control host's current egress IP is included before running `site.yml`, or you will lock yourself out of SSH. If you later revert `ssh_allowed_cidrs` back to `[]`, unrestricted SSH is re-added without automatically deleting prior per-CIDR rules (you can prune them with `ufw status numbered` / `ufw delete <num>` on Debian/Ubuntu).
 
 *(Optional)* To supply your own passwords via Ansible Vault instead of auto-generating them on the server:
 
@@ -149,7 +149,7 @@ Once connected to your WireGuard VPN, you can also access both UIs directly over
 
 - **First-boot-only `INIT_*` settings**: `wg_port`, `vpn_public_host`, `wg_ipv4_cidr`, `wg_ipv6_cidr`, `wg_allowed_ips`, `wg_easy_admin_username`, and `wg_easy_admin_password` are applied **only** during initial `wg-easy` bootstrap. After initialization, change them inside the `wg-easy` Admin UI. If you later change `wg_port` in `inventory/group_vars/all/main.yml`, update **Admin -> Interface -> Port** in `wg-easy` first—`site.yml` checks `wg-easy.db` and fails fast if `wg_port` and WireGuard's `ListenPort` diverge.
 - **Split-tunnel DNS routing**: Full-tunnel (`wg_allowed_ips: "0.0.0.0/0"`) routes DNS to Pi-hole automatically. If you configure split-tunnel `AllowedIPs`, you **must** include `vpn_docker_subnet_v4` (for example `10.8.0.0/24,10.42.42.0/24`) so clients can still reach Pi-hole at `10.42.42.3`.
-- **Bootstrap recovery**: If an initial deployment was interrupted before `wg-easy` finished initializing, simply re-run `ansible-playbook site.yml`—the role inspects `general_table.setup_step` and `users_table` inside `wg-easy.db` (not just file existence) and will re-run bootstrap cleanly. You can verify completion via `curl -s http://127.0.0.1:51821/api/setup/status` on the server (`{"step":0,"done":true}`).
+- **Bootstrap recovery**: If an initial deployment was interrupted before `wg-easy` finished initializing, simply re-run `ansible-playbook site.yml`—`roles/vpn_stack/files/inspect_wg_easy_db.py` inspects `general_table.setup_step` and `users_table` inside `wg-easy.db` (not just file existence) and will re-run bootstrap cleanly. If `wg-easy.db` cannot be read (e.g., locked or WAL-mode without `-shm` while stopped), Ansible fails safely instead of treating the DB as uninitialized; start `wg-easy` (`docker compose -f /opt/vpn-stack/docker-compose.yml up -d wg-easy`) or checkpoint/inspect the DB before re-running. You can verify completion via `curl -s http://127.0.0.1:51821/api/setup/status` on the server (`{"step":0,"done":true}`).
 
 ## Adding Extended Blocklists in Pi-hole v6
 
@@ -213,6 +213,8 @@ ansible-playbook playbooks/migrate_backup.yml
 │   ├── deploy.yml                             # Full deployment playbook
 │   ├── migrate_backup.yml                     # Non-destructive legacy backup & optional service stop
 │   └── update.yml                             # Image digest pull & Pi-hole gravity refresh
+├── scripts/
+│   └── backup_sqlite.py                       # Consistent SQLite online backup helper for migrate_backup.yml
 ├── roles/
 │   ├── system/                                # OS/arch check, legacy gate, packages, sysctl, wg module, opt-in SSH hardening
 │   ├── docker/                                # Official Docker Engine + Compose v2 installation (with APT suite pre-check)

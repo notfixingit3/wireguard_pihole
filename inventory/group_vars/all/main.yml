@@ -36,6 +36,8 @@ ssh_port: 22
 # Empty list allows SSH from any source (default to prevent accidental lockouts).
 # WARNING: When non-empty, ensure your Ansible control host's current public IP
 # is included, or you will lock yourself out on the next SSH connection!
+# Note: Switching from a non-empty list back to [] re-opens unrestricted SSH without
+# deleting older per-CIDR UFW/firewalld rules; prune old rules manually if desired.
 ssh_allowed_cidrs: []
 
 # External network interface for DOCKER-USER ingress filtering.

@@ -4,6 +4,9 @@
     name: ufw
     state: present
 
+# NOTE: Switching ssh_allowed_cidrs from a restricted CIDR list back to [] re-opens
+# unrestricted SSH without automatically deleting previously added per-CIDR UFW rules;
+# prune stale per-CIDR rules manually with 'ufw status numbered' and 'ufw delete <num>'.
 - name: Allow SSH from any source when ssh_allowed_cidrs is empty
   community.general.ufw:
     rule: allow

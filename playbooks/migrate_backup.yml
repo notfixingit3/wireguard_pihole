@@ -72,21 +72,12 @@
       when: not (legacy_stop_services | bool)
 
     - name: Create consistent SQLite online backup of /etc/pihole/gravity.db
-      ansible.builtin.command:
-        argv:
-          - python3
-          - -c
-          - >-
-            import os, sqlite3;
-            dst = '{{ legacy_backup_dir }}/gravity-{{ legacy_backup_timestamp }}.db';
-            src_con = sqlite3.connect('file:/etc/pihole/gravity.db?mode=ro', uri=True);
-            dst_con = sqlite3.connect(dst);
-            try:
-              src_con.backup(dst_con);
-            finally:
-              dst_con.close();
-              src_con.close();
-            os.chmod(dst, 0o600)
+      ansible.builtin.script:
+        cmd: >-
+          {{ (playbook_dir ~ '/../scripts/backup_sqlite.py') | quote }}
+          /etc/pihole/gravity.db
+          {{ (legacy_backup_dir ~ '/gravity-' ~ legacy_backup_timestamp ~ '.db') | quote }}
+        executable: python3
         creates: "{{ legacy_backup_dir }}/gravity-{{ legacy_backup_timestamp }}.db"
       when:
         - not (legacy_stop_services | bool)

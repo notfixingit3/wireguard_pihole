@@ -7,3 +7,4 @@
     services:
       - unbound
     state: restarted
+  when: vpn_stack_unbound_was_running | default(false) | bool

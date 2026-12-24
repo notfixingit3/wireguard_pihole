@@ -27,7 +27,7 @@
     fail_msg: "Passwords must not contain newline or carriage return characters."
   no_log: true
 
-- name: Resolve effective public VPN endpoint and AllowedIPs
+- name: Resolve effective public VPN endpoint, AllowedIPs, and bracketed UI check host
   ansible.builtin.set_fact:
     vpn_stack_effective_public_host: >-
       {{ vpn_public_host
@@ -37,8 +37,14 @@
       {{ '0.0.0.0/0,::/0'
          if (vpn_enable_ipv6 | bool and wg_allowed_ips == '0.0.0.0/0')
          else wg_allowed_ips }}
-    vpn_stack_wg_ui_check_host: >-
-      {{ '127.0.0.1' if wg_easy_ui_bind_ip in ['0.0.0.0', '::'] else wg_easy_ui_bind_ip }}
+    vpn_stack_wg_ui_url_host: >-
+      {{ '127.0.0.1'
+         if wg_easy_ui_bind_ip in ['0.0.0.0', '::']
+         else (('[' ~ wg_easy_ui_bind_ip ~ ']') if (':' in wg_easy_ui_bind_ip) else wg_easy_ui_bind_ip) }}
+    vpn_stack_pihole_ui_url_host: >-
+      {{ '127.0.0.1'
+         if pihole_ui_bind_ip in ['0.0.0.0', '::']
+         else (('[' ~ pihole_ui_bind_ip ~ ']') if (':' in pihole_ui_bind_ip) else pihole_ui_bind_ip) }}
 
 - name: Verify public VPN host was resolved
   ansible.builtin.assert:
@@ -71,32 +77,26 @@
     - path: "{{ vpn_stack_dir }}/data/pihole/etc-pihole"
       mode: "0755"
 
-- name: Inspect wg-easy v15 SQLite setup state and configured ListenPort
+- name: Check whether Unbound container is already running before stack reconciliation
   ansible.builtin.command:
     argv:
-      - python3
-      - -c
-      - >-
-        import json, os, sqlite3;
-        db = '{{ vpn_stack_dir }}/data/wg-easy/wg-easy.db';
-        res = {'db_exists': os.path.exists(db), 'initialized': False, 'port': None};
-        if res['db_exists']:
-          con = sqlite3.connect(f'file:{db}?mode=ro', uri=True);
-          try:
-            cur = con.cursor();
-            tables = {r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'")};
-            if 'general_table' in tables and 'users_table' in tables:
-              step = cur.execute('SELECT setup_step FROM general_table LIMIT 1').fetchone();
-              users = cur.execute('SELECT COUNT(*) FROM users_table').fetchone();
-              if step is not None and step[0] == 0 and users is not None and users[0] > 0:
-                res['initialized'] = True;
-            if 'interfaces_table' in tables:
-              iface = cur.execute('SELECT port FROM interfaces_table LIMIT 1').fetchone();
-              if iface is not None:
-                res['port'] = iface[0];
-          finally:
-            con.close();
-        print(json.dumps(res))
+      - docker
+      - inspect
+      - -f
+      - "{% raw %}{{.State.Running}}{% endraw %}"
+      - unbound
+  register: vpn_stack_unbound_inspect
+  changed_when: false
+  failed_when: false
+
+- name: Record whether Unbound was already running prior to config rendering
+  ansible.builtin.set_fact:
+    vpn_stack_unbound_was_running: "{{ (vpn_stack_unbound_inspect.rc == 0) and ((vpn_stack_unbound_inspect.stdout | trim) == 'true') }}"
+
+- name: Inspect wg-easy v15 SQLite setup state and configured ListenPort
+  ansible.builtin.script:
+    cmd: "inspect_wg_easy_db.py {{ (vpn_stack_dir ~ '/data/wg-easy/wg-easy.db') | quote }}"
+    executable: python3
   register: vpn_stack_wg_db_inspect
   changed_when: false
 
@@ -140,17 +140,9 @@
   no_log: true
 
 - name: Generate strong random wg-easy admin password before initial bootstrap
-  ansible.builtin.command:
-    argv:
-      - python3
-      - -c
-      - >-
-        import os, secrets, string;
-        alphabet = string.ascii_letters + string.digits;
-        pw = ''.join(secrets.choice(alphabet) for _ in range(32));
-        fd = os.open('{{ vpn_stack_dir }}/secrets/wg_easy_admin_password', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600);
-        os.write(fd, (pw + '\n').encode());
-        os.close(fd)
+  ansible.builtin.script:
+    cmd: "generate_secret.py {{ (vpn_stack_dir ~ '/secrets/wg_easy_admin_password') | quote }}"
+    executable: python3
     creates: "{{ vpn_stack_dir }}/secrets/wg_easy_admin_password"
   when:
     - not (vpn_stack_wg_state.initialized | bool)
@@ -176,17 +168,9 @@
   no_log: true
 
 - name: Generate strong random Pi-hole API password on first run
-  ansible.builtin.command:
-    argv:
-      - python3
-      - -c
-      - >-
-        import os, secrets, string;
-        alphabet = string.ascii_letters + string.digits;
-        pw = ''.join(secrets.choice(alphabet) for _ in range(32));
-        fd = os.open('{{ vpn_stack_dir }}/secrets/pihole_api_password', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600);
-        os.write(fd, (pw + '\n').encode());
-        os.close(fd)
+  ansible.builtin.script:
+    cmd: "generate_secret.py {{ (vpn_stack_dir ~ '/secrets/pihole_api_password') | quote }}"
+    executable: python3
     creates: "{{ vpn_stack_dir }}/secrets/pihole_api_password"
   when:
     - pihole_api_password | length == 0
@@ -258,7 +242,7 @@
 
     - name: Wait for wg-easy v15 API to report setup completion (done == true)
       ansible.builtin.uri:
-        url: "http://{{ vpn_stack_wg_ui_check_host }}:{{ wg_easy_ui_port }}/api/setup/status"
+        url: "http://{{ vpn_stack_wg_ui_url_host }}:{{ wg_easy_ui_port }}/api/setup/status"
         method: GET
         return_content: true
         status_code: 200
@@ -300,10 +284,10 @@
       - "WireGuard public endpoint: {{ vpn_stack_effective_public_host }}:{{ wg_port }}/udp"
       - >-
         SSH tunnel for admin UIs:
-        ssh -L {{ wg_easy_ui_port }}:127.0.0.1:{{ wg_easy_ui_port }}
-        -L {{ pihole_ui_port }}:127.0.0.1:{{ pihole_ui_port }}
+        ssh -L {{ wg_easy_ui_port }}:{{ vpn_stack_wg_ui_url_host }}:{{ wg_easy_ui_port }}
+        -L {{ pihole_ui_port }}:{{ vpn_stack_pihole_ui_url_host }}:{{ pihole_ui_port }}
         {{ ansible_user | default('root') }}@{{ vpn_stack_effective_public_host }}
-      - "  wg-easy UI (via tunnel): http://127.0.0.1:{{ wg_easy_ui_port }}  (user: {{ wg_easy_admin_username }})"
-      - "  Pi-hole UI (via tunnel): http://127.0.0.1:{{ pihole_ui_port }}/admin"
+      - "  wg-easy UI (via tunnel): http://{{ vpn_stack_wg_ui_url_host }}:{{ wg_easy_ui_port }}  (user: {{ wg_easy_admin_username }})"
+      - "  Pi-hole UI (via tunnel): http://{{ vpn_stack_pihole_ui_url_host }}:{{ pihole_ui_port }}/admin"
       - "VPN-internal URLs (once connected): http://{{ vpn_wg_easy_ip_v4 }}:51821 and http://{{ vpn_pihole_ip_v4 }}/admin"
       - "Persisted secrets (0600): {{ vpn_stack_dir }}/secrets/wg_easy_admin_password (bootstrap) and {{ vpn_stack_dir }}/secrets/pihole_api_password"

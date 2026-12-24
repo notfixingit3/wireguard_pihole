@@ -2,6 +2,8 @@
 # Managed by Ansible - VPN stack (wg-easy v15 + Pi-hole v6 + Unbound)
 # Port 53 is intentionally NEVER published to the host.
 # Admin UIs are bound strictly to {{ wg_easy_ui_bind_ip }} / {{ pihole_ui_bind_ip }}.
+{% set pihole_bind_host = ('[' ~ pihole_ui_bind_ip ~ ']') if (':' in pihole_ui_bind_ip) else pihole_ui_bind_ip %}
+{% set wg_bind_host = ('[' ~ wg_easy_ui_bind_ip ~ ']') if (':' in wg_easy_ui_bind_ip) else wg_easy_ui_bind_ip %}
 
 services:
   unbound:
@@ -34,7 +36,7 @@ services:
       unbound:
         condition: service_healthy
     ports:
-      - "{{ pihole_ui_bind_ip }}:{{ pihole_ui_port }}:80/tcp"
+      - "{{ pihole_bind_host }}:{{ pihole_ui_port }}:80/tcp"
     environment:
       TZ: "${TZ}"
       FTLCONF_webserver_api_password: "${PIHOLE_API_PASSWORD}"
@@ -70,10 +72,9 @@ services:
         condition: service_healthy
     ports:
       - "{{ wg_port }}:{{ wg_port }}/udp"
-      - "{{ wg_easy_ui_bind_ip }}:{{ wg_easy_ui_port }}:51821/tcp"
+      - "{{ wg_bind_host }}:{{ wg_easy_ui_port }}:51821/tcp"
     environment:
       PORT: "51821"
-      HOST: "0.0.0.0"
       INSECURE: "{{ 'true' if (wg_easy_insecure | bool) else 'false' }}"
       DISABLE_IPV6: "{{ 'false' if (vpn_enable_ipv6 | bool) else 'true' }}"
       WG_INTERFACE: "{{ wg_interface }}"
