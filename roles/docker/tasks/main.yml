@@ -1,15 +1,15 @@
 ---
 - name: Map Ansible architecture to Docker repository architecture
   ansible.builtin.set_fact:
-    docker_arch: "{{ 'amd64' if ansible_architecture == 'x86_64' else 'arm64' }}"
+    docker_arch: "{{ 'amd64' if ansible_facts['architecture'] == 'x86_64' else 'arm64' }}"
 
 - name: Install Docker Engine on Debian/Ubuntu
   ansible.builtin.include_tasks: debian.yml
-  when: ansible_os_family == 'Debian'
+  when: ansible_facts['os_family'] == 'Debian'
 
 - name: Install Docker Engine on AlmaLinux/Rocky
   ansible.builtin.include_tasks: redhat.yml
-  when: ansible_os_family == 'RedHat'
+  when: ansible_facts['os_family'] == 'RedHat'
 
 - name: Ensure /etc/docker directory exists
   ansible.builtin.file:

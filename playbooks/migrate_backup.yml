@@ -41,7 +41,7 @@
 
     - name: Set backup timestamp fact
       ansible.builtin.set_fact:
-        legacy_backup_timestamp: "{{ ansible_date_time.iso8601_basic_short }}"
+        legacy_backup_timestamp: "{{ ansible_facts['date_time']['iso8601_basic_short'] }}"
 
     - name: Stop legacy bare-metal units BEFORE archiving when legacy_stop_services is true
       when: legacy_stop_services | bool
@@ -89,7 +89,7 @@
       register: legacy_ufw_status
       changed_when: false
       failed_when: false
-      when: ansible_os_family == 'Debian'
+      when: ansible_facts['os_family'] == 'Debian'
 
     - name: Save UFW status snapshot
       ansible.builtin.copy:
@@ -99,7 +99,7 @@
         group: root
         mode: "0600"
       when:
-        - ansible_os_family == 'Debian'
+        - ansible_facts['os_family'] == 'Debian'
         - legacy_ufw_status.rc == 0
 
     - name: Capture current firewalld zones snapshot on AlmaLinux/Rocky for rollback reference
@@ -108,7 +108,7 @@
       register: legacy_firewalld_status
       changed_when: false
       failed_when: false
-      when: ansible_os_family == 'RedHat'
+      when: ansible_facts['os_family'] == 'RedHat'
 
     - name: Save firewalld zones snapshot
       ansible.builtin.copy:
@@ -118,7 +118,7 @@
         group: root
         mode: "0600"
       when:
-        - ansible_os_family == 'RedHat'
+        - ansible_facts['os_family'] == 'RedHat'
         - legacy_firewalld_status.rc == 0
 
     - name: Inspect which legacy paths exist on the target host

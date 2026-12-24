@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- Replaced the nonexistent `wg-easy` v15 HTTP setup-status poll in `roles/vpn_stack` with read-only SQLite polling via `roles/vpn_stack/files/inspect_wg_easy_db.py` (`db_exists == true`, `general_table.setup_step == 0`, and `users_table` count > 0), retrying gracefully across transient startup states (missing DB, SQLite busy/locked, `setup_step != 0`, or 0 users) so first-run deployments complete cleanly and immediately recreate `wg-easy` without `INIT_PASSWORD` in container env.
+- Hardened `roles/vpn_stack/files/inspect_wg_easy_db.py` with SQLite URI path percent-encoding and strict integer `setup_step` / user-count checks while preserving full output and exit-code compatibility.
+
+### Changed
+- Converted plain injected `ansible_*` fact references across roles, handlers, and playbooks to `ansible_facts['...']` to eliminate `ansible-core` 2.22+ `INJECT_FACTS_AS_VARS` deprecation warnings (while preserving connection/magic variables such as `ansible_host` and `ansible_user` and keeping compatibility with `ansible-core >= 2.16`).
+- Updated `README.md`, `docs/architecture.md`, and CI SQLite helper tests to reflect read-only SQLite/container bootstrap verification.
+
 ## [2.0.0] - 2026-12-24
 
 Full architectural rewrite from bare-metal Ansible tasks to a hardened Ansible + Docker Compose v2 stack.
@@ -10,7 +20,7 @@ Full architectural rewrite from bare-metal Ansible tasks to a hardened Ansible +
 - Structured Ansible layout: `ansible.cfg`, `site.yml`, `collections/requirements.yml`, `inventory/hosts.ini.example`, `inventory/group_vars/all/main.yml`, `inventory/group_vars/all/vault.yml.example`, and modular roles (`system`, `docker`, `firewall`, `vpn_stack`).
 - Placing `group_vars` under `inventory/group_vars/all/` ensures standalone playbooks (`playbooks/deploy.yml`, `playbooks/migrate_backup.yml`, `playbooks/update.yml`) and repo-root `site.yml` all load defaults consistently.
 - Docker Compose v2 stack on an isolated private bridge network (`10.42.42.0/24`) with static IPs (no `network_mode: host`):
-  - `ghcr.io/wg-easy/wg-easy:15` with SQLite setup-state detection (`general_table.setup_step == 0`, `users_table` count), `ListenPort` drift assertion against `wg_port`, and one-time unattended bootstrap (`docker-compose.init.yml` removed immediately after `/api/setup/status` reports `done: true`).
+  - `ghcr.io/wg-easy/wg-easy:15` with SQLite setup-state detection (`general_table.setup_step == 0`, `users_table` count), `ListenPort` drift assertion against `wg_port`, and one-time unattended bootstrap (`docker-compose.init.yml` removed immediately after `wg-easy.db` reports setup completion).
   - `pihole/pihole:2026.12.0` (v6) configured via native `FTLCONF_*` environment variables (`FTLCONF_webserver_api_password`, `FTLCONF_dns_upstreams`, `FTLCONF_dns_listeningMode`, `FTLCONF_dns_rateLimit_count`, `FTLCONF_dns_rateLimit_interval`, `FTLCONF_dns_queryLogging`, `FTLCONF_dns_dnssec`).
   - `klutchell/unbound:1.26.3` pinned multi-arch distroless validating recursive DNS resolver (plus optional `unbound_mode: "dot"` DNS-over-TLS mode).
 - Multi-distro, multi-arch (`amd64` + `arm64`) support: Ubuntu 24.04 & 26.04, Debian 12 & 13, AlmaLinux 9 & 10, Rocky Linux 9 & 10, with overridable `docker_apt_suite` and upstream Release HEAD pre-check on Debian/Ubuntu.
