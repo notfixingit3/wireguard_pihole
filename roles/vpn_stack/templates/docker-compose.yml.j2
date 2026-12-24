@@ -1,0 +1,113 @@
+---
+# Managed by Ansible - VPN stack (wg-easy v15 + Pi-hole v6 + Unbound)
+# Port 53 is intentionally NEVER published to the host.
+# Admin UIs are bound strictly to {{ wg_easy_ui_bind_ip }} / {{ pihole_ui_bind_ip }}.
+{% set pihole_bind_host = ('[' ~ pihole_ui_bind_ip ~ ']') if (':' in pihole_ui_bind_ip) else pihole_ui_bind_ip %}
+{% set wg_bind_host = ('[' ~ wg_easy_ui_bind_ip ~ ']') if (':' in wg_easy_ui_bind_ip) else wg_easy_ui_bind_ip %}
+
+services:
+  unbound:
+    image: "{{ unbound_image }}"
+    container_name: unbound
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - "{{ vpn_stack_dir }}/unbound:/etc/unbound/custom.conf.d:ro,z"
+    networks:
+      {{ vpn_docker_network_name }}:
+        ipv4_address: "{{ vpn_unbound_ip_v4 }}"
+{% if vpn_enable_ipv6 | bool %}
+        ipv6_address: "{{ vpn_unbound_ip_v6 }}"
+{% endif %}
+    healthcheck:
+      test: ["CMD", "drill-hc", "@127.0.0.1", "NS", "."]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+
+  pihole:
+    image: "{{ pihole_image }}"
+    container_name: pihole
+    hostname: pihole
+    restart: unless-stopped
+    depends_on:
+      unbound:
+        condition: service_healthy
+    ports:
+      - "{{ pihole_bind_host }}:{{ pihole_ui_port }}:80/tcp"
+    environment:
+      TZ: "${TZ}"
+      FTLCONF_webserver_api_password: "${PIHOLE_API_PASSWORD}"
+      FTLCONF_dns_upstreams: "{{ vpn_unbound_ip_v4 }}#53"
+      FTLCONF_dns_listeningMode: "ALL"
+      FTLCONF_dns_dnssec: "{{ 'true' if (pihole_dnssec | bool) else 'false' }}"
+      FTLCONF_dns_queryLogging: "{{ 'true' if (pihole_query_logging | bool) else 'false' }}"
+      FTLCONF_dns_rateLimit_count: "{{ pihole_rate_limit_count }}"
+      FTLCONF_dns_rateLimit_interval: "{{ pihole_rate_limit_interval }}"
+    volumes:
+      - "{{ vpn_stack_dir }}/data/pihole/etc-pihole:/etc/pihole:Z"
+    cap_add:
+      - SYS_NICE
+    networks:
+      {{ vpn_docker_network_name }}:
+        ipv4_address: "{{ vpn_pihole_ip_v4 }}"
+{% if vpn_enable_ipv6 | bool %}
+        ipv6_address: "{{ vpn_pihole_ip_v6 }}"
+{% endif %}
+    healthcheck:
+      test: ["CMD-SHELL", "dig +short +norecurse +retry=0 @127.0.0.1 pi.hole || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+
+  wg-easy:
+    image: "{{ wg_easy_image }}"
+    container_name: wg-easy
+    restart: unless-stopped
+    depends_on:
+      pihole:
+        condition: service_healthy
+    ports:
+      - "{{ wg_port }}:{{ wg_port }}/udp"
+      - "{{ wg_bind_host }}:{{ wg_easy_ui_port }}:51821/tcp"
+    environment:
+      PORT: "51821"
+      INSECURE: "{{ 'true' if (wg_easy_insecure | bool) else 'false' }}"
+      DISABLE_IPV6: "{{ 'false' if (vpn_enable_ipv6 | bool) else 'true' }}"
+      WG_INTERFACE: "{{ wg_interface }}"
+    volumes:
+      - "{{ vpn_stack_dir }}/data/wg-easy:/etc/wireguard:Z"
+      - "/lib/modules:/lib/modules:ro"
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    sysctls:
+      - net.ipv4.ip_forward=1
+      - net.ipv4.conf.all.src_valid_mark=1
+{% if vpn_enable_ipv6 | bool %}
+      - net.ipv6.conf.all.disable_ipv6=0
+      - net.ipv6.conf.all.forwarding=1
+      - net.ipv6.conf.default.forwarding=1
+{% endif %}
+    networks:
+      {{ vpn_docker_network_name }}:
+        ipv4_address: "{{ vpn_wg_easy_ip_v4 }}"
+{% if vpn_enable_ipv6 | bool %}
+        ipv6_address: "{{ vpn_wg_easy_ip_v6 }}"
+{% endif %}
+
+networks:
+  {{ vpn_docker_network_name }}:
+    driver: bridge
+    enable_ipv6: {{ true if (vpn_enable_ipv6 | bool) else false }}
+    ipam:
+      driver: default
+      config:
+        - subnet: "{{ vpn_docker_subnet_v4 }}"
+          gateway: "{{ vpn_docker_gateway_v4 }}"
+{% if vpn_enable_ipv6 | bool %}
+        - subnet: "{{ vpn_docker_subnet_v6 }}"
+{% endif %}

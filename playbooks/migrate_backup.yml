@@ -1,0 +1,175 @@
+---
+- name: Back up legacy bare-metal WireGuard/Pi-hole installation safely before migration
+  hosts: vpn_servers
+  become: true
+
+  vars:
+    legacy_paths_to_check:
+      - /etc/wireguard
+      - /opt/wireguard-ui
+      - /etc/pihole
+      - /etc/dnsmasq.d
+      - /etc/cloudflared
+      - /etc/dnscrypt-proxy
+      - /etc/nginx/sites-available/wireguard
+      - /etc/nginx/conf.d/wireguard.conf
+      - /etc/systemd/system/wgui.service
+      - /etc/systemd/system/wgui.path
+      - /etc/systemd/system/wireguard-ui-daemon.service
+      - /etc/systemd/system/cloudflared.service
+      - /etc/ufw
+      - /etc/firewalld
+    legacy_units_to_stop:
+      - wg-quick@wg0.service
+      - wireguard-ui-daemon.service
+      - wgui.path
+      - wgui.service
+      - pihole-FTL.service
+      - lighttpd.service
+      - nginx.service
+      - cloudflared.service
+      - dnscrypt-proxy.service
+
+  tasks:
+    - name: Create root-only backup directory
+      ansible.builtin.file:
+        path: "{{ legacy_backup_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: Set backup timestamp fact
+      ansible.builtin.set_fact:
+        legacy_backup_timestamp: "{{ ansible_date_time.iso8601_basic_short }}"
+
+    - name: Stop legacy bare-metal units BEFORE archiving when legacy_stop_services is true
+      when: legacy_stop_services | bool
+      block:
+        - name: Check which legacy systemd units exist (covers .service and .path units)
+          ansible.builtin.command:
+            argv:
+              - systemctl
+              - cat
+              - "{{ item }}"
+          loop: "{{ legacy_units_to_stop }}"
+          register: legacy_unit_exists_checks
+          changed_when: false
+          failed_when: false
+
+        - name: Stop and disable existing legacy bare-metal units (data files are preserved)
+          ansible.builtin.systemd_service:
+            name: "{{ item.item }}"
+            state: stopped
+            enabled: false
+          loop: "{{ legacy_unit_exists_checks.results }}"
+          when: item.rc == 0
+
+    - name: Check whether live Pi-hole gravity.db exists for consistent online SQLite snapshot
+      ansible.builtin.stat:
+        path: /etc/pihole/gravity.db
+      register: legacy_gravity_db_stat
+      when: not (legacy_stop_services | bool)
+
+    - name: Create consistent SQLite online backup of /etc/pihole/gravity.db
+      ansible.builtin.script:
+        cmd: >-
+          {{ (playbook_dir ~ '/../scripts/backup_sqlite.py') | quote }}
+          /etc/pihole/gravity.db
+          {{ (legacy_backup_dir ~ '/gravity-' ~ legacy_backup_timestamp ~ '.db') | quote }}
+        executable: python3
+        creates: "{{ legacy_backup_dir }}/gravity-{{ legacy_backup_timestamp }}.db"
+      when:
+        - not (legacy_stop_services | bool)
+        - legacy_gravity_db_stat.stat.exists | default(false)
+
+    - name: Capture current UFW status snapshot on Debian/Ubuntu for rollback reference
+      ansible.builtin.command:
+        cmd: ufw status verbose
+      register: legacy_ufw_status
+      changed_when: false
+      failed_when: false
+      when: ansible_os_family == 'Debian'
+
+    - name: Save UFW status snapshot
+      ansible.builtin.copy:
+        content: "{{ legacy_ufw_status.stdout }}\n"
+        dest: "{{ legacy_backup_dir }}/firewall-ufw-{{ legacy_backup_timestamp }}.txt"
+        owner: root
+        group: root
+        mode: "0600"
+      when:
+        - ansible_os_family == 'Debian'
+        - legacy_ufw_status.rc == 0
+
+    - name: Capture current firewalld zones snapshot on AlmaLinux/Rocky for rollback reference
+      ansible.builtin.command:
+        cmd: firewall-cmd --list-all-zones
+      register: legacy_firewalld_status
+      changed_when: false
+      failed_when: false
+      when: ansible_os_family == 'RedHat'
+
+    - name: Save firewalld zones snapshot
+      ansible.builtin.copy:
+        content: "{{ legacy_firewalld_status.stdout }}\n"
+        dest: "{{ legacy_backup_dir }}/firewall-firewalld-{{ legacy_backup_timestamp }}.txt"
+        owner: root
+        group: root
+        mode: "0600"
+      when:
+        - ansible_os_family == 'RedHat'
+        - legacy_firewalld_status.rc == 0
+
+    - name: Inspect which legacy paths exist on the target host
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop: "{{ legacy_paths_to_check }}"
+      register: legacy_path_stats
+
+    - name: Collect existing legacy paths
+      ansible.builtin.set_fact:
+        legacy_existing_paths: >-
+          {{ legacy_path_stats.results
+             | selectattr('stat.exists', 'equalto', true)
+             | map(attribute='item')
+             | list }}
+
+    - name: Inform operator when no legacy files are detected
+      ansible.builtin.debug:
+        msg: "No legacy bare-metal WireGuard/Pi-hole paths were found on {{ inventory_hostname }}."
+      when: legacy_existing_paths | length == 0
+
+    - name: Archive existing legacy data and firewall configs without modifying originals
+      community.general.archive:
+        path: "{{ legacy_existing_paths }}"
+        dest: "{{ legacy_backup_dir }}/legacy-vpn-backup-{{ legacy_backup_timestamp }}.tar.gz"
+        format: gz
+        owner: root
+        group: root
+        mode: "0600"
+      when: legacy_existing_paths | length > 0
+
+    - name: Write human-readable manifest of backed-up legacy paths
+      ansible.builtin.copy:
+        content: |
+          Backup timestamp: {{ legacy_backup_timestamp }}
+          Archive: {{ legacy_backup_dir }}/legacy-vpn-backup-{{ legacy_backup_timestamp }}.tar.gz
+          Services stopped before backup: {{ legacy_stop_services | bool }}
+          Included paths:
+          {% for path in legacy_existing_paths %}
+          - {{ path }}
+          {% endfor %}
+        dest: "{{ legacy_backup_dir }}/legacy-vpn-backup-{{ legacy_backup_timestamp }}.manifest.txt"
+        owner: root
+        group: root
+        mode: "0600"
+      when: legacy_existing_paths | length > 0
+
+    - name: Display backup completion summary
+      ansible.builtin.debug:
+        msg:
+          - "Legacy backup complete. Original files were NOT modified or deleted."
+          - "Archive: {{ legacy_backup_dir }}/legacy-vpn-backup-{{ legacy_backup_timestamp }}.tar.gz (mode 0600)"
+          - "Next steps: see docs/migration.md; deploy with -e vpn_allow_legacy_host=true once legacy services are stopped."
+      when: legacy_existing_paths | length > 0

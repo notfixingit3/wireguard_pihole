@@ -1,0 +1,63 @@
+---
+- name: Check for legacy bare-metal WireGuard/Pi-hole installation artifacts
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /opt/wireguard-ui
+    - /etc/systemd/system/wireguard-ui-daemon.service
+    - /etc/systemd/system/wgui.path
+    - /etc/systemd/system/cloudflared.service
+    - /etc/pihole/setupVars.conf
+  register: system_legacy_path_stats
+
+- name: Check for active legacy bare-metal systemd units
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - is-active
+      - "{{ item }}"
+  loop:
+    - wg-quick@wg0.service
+    - wireguard-ui-daemon.service
+    - wgui.path
+    - pihole-FTL.service
+    - cloudflared.service
+    - dnscrypt-proxy.service
+  register: system_legacy_unit_checks
+  changed_when: false
+  failed_when: false
+
+- name: Collect detected legacy artifacts and active units
+  ansible.builtin.set_fact:
+    system_legacy_paths_found: >-
+      {{ system_legacy_path_stats.results
+         | selectattr('stat.exists', 'equalto', true)
+         | map(attribute='item')
+         | list }}
+    system_legacy_units_active: >-
+      {{ system_legacy_unit_checks.results
+         | selectattr('rc', 'equalto', 0)
+         | map(attribute='item')
+         | list }}
+
+- name: Abort deployment on legacy host unless explicitly acknowledged
+  ansible.builtin.assert:
+    that:
+      - (system_legacy_paths_found | length == 0) and (system_legacy_units_active | length == 0)
+    fail_msg: >-
+      Detected legacy bare-metal installation on {{ inventory_hostname }}
+      (paths: {{ system_legacy_paths_found }}, active units: {{ system_legacy_units_active }}).
+      Run 'ansible-playbook playbooks/migrate_backup.yml', follow docs/migration.md,
+      stop legacy services with '-e legacy_stop_services=true', and then re-run with
+      '-e vpn_allow_legacy_host=true' to proceed safely without losing data.
+  when: not (vpn_allow_legacy_host | bool)
+
+- name: Abort deployment if conflicting legacy services are still running
+  ansible.builtin.assert:
+    that:
+      - system_legacy_units_active | length == 0
+    fail_msg: >-
+      Conflicting legacy services are still active on {{ inventory_hostname }}:
+      {{ system_legacy_units_active }}.
+      Stop them first via 'ansible-playbook playbooks/migrate_backup.yml -e legacy_stop_services=true'
+      so ports and WireGuard interfaces do not collide.

@@ -1,0 +1,5 @@
+---
+- name: Reload ssh service
+  ansible.builtin.systemd_service:
+    name: "{{ 'ssh' if ansible_os_family == 'Debian' else 'sshd' }}"
+    state: reloaded

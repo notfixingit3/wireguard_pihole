@@ -1,0 +1,22 @@
+---
+- name: Reload ufw
+  community.general.ufw:
+    state: reloaded
+
+- name: Reload systemd
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+
+- name: Restart docker for firewalld
+  ansible.builtin.systemd_service:
+    name: docker
+    state: restarted
+  notify: Restart vpn-docker-user
+
+- name: Restart vpn-docker-user
+  ansible.builtin.systemd_service:
+    name: vpn-docker-user.service
+    state: restarted
+  when:
+    - ansible_os_family == 'RedHat'
+    - firewall_enable_docker_user | bool

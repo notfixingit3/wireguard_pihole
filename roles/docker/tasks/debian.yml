@@ -1,0 +1,83 @@
+---
+- name: Resolve effective Docker APT suite codename
+  ansible.builtin.set_fact:
+    docker_effective_apt_suite: >-
+      {{ docker_apt_suite
+         if (docker_apt_suite | length > 0)
+         else ansible_distribution_release }}
+
+- name: Verify Docker official APT repository publishes the target suite
+  ansible.builtin.uri:
+    url: "https://download.docker.com/linux/{{ ansible_distribution | lower }}/dists/{{ docker_effective_apt_suite }}/Release"
+    method: HEAD
+    status_code: 200
+    timeout: 15
+  register: docker_apt_suite_check
+  failed_when: false
+
+- name: Assert Docker APT repository suite is available
+  ansible.builtin.assert:
+    that:
+      - docker_apt_suite_check.status == 200
+    fail_msg: >-
+      Docker's official APT repository did not return HTTP 200 for suite
+      '{{ docker_effective_apt_suite }}' ({{ ansible_distribution | lower }};
+      status={{ docker_apt_suite_check.status | default('unreachable') }}).
+      Check outbound HTTPS connectivity or override 'docker_apt_suite' in
+      inventory/group_vars/all/main.yml (for example, 'noble' if a newer release
+      suite is not yet published).
+
+- name: Remove conflicting unofficial Docker packages on Debian/Ubuntu
+  ansible.builtin.apt:
+    name:
+      - docker.io
+      - docker-doc
+      - docker-compose
+      - docker-compose-v2
+      - podman-docker
+      - containerd
+      - runc
+    state: absent
+
+- name: Ensure /etc/apt/keyrings directory exists
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Download official Docker GPG key
+  ansible.builtin.get_url:
+    url: "https://download.docker.com/linux/{{ ansible_distribution | lower }}/gpg"
+    dest: /etc/apt/keyrings/docker.asc
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Configure official Docker APT repository (DEB822)
+  ansible.builtin.deb822_repository:
+    name: docker
+    types:
+      - deb
+    uris:
+      - "https://download.docker.com/linux/{{ ansible_distribution | lower }}"
+    suites:
+      - "{{ docker_effective_apt_suite }}"
+    components:
+      - stable
+    architectures:
+      - "{{ docker_arch }}"
+    signed_by: /etc/apt/keyrings/docker.asc
+    state: present
+
+- name: Install Docker Engine and Compose v2 plugin on Debian/Ubuntu
+  ansible.builtin.apt:
+    name:
+      - docker-ce
+      - docker-ce-cli
+      - containerd.io
+      - docker-buildx-plugin
+      - docker-compose-plugin
+    state: present
+    update_cache: true

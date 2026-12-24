@@ -1,1 +1,47 @@
+# OS / Editor artifacts
 .DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+
+# Python / Ansible artifacts
+__pycache__/
+*.py[cod]
+*.retry
+.venv/
+venv/
+.ansible/
+
+# Inventory files with real server IPs / hostnames
+hosts
+hosts.ini
+hosts.yml
+inventory/hosts.ini
+inventory/hosts.yml
+inventory/hosts
+
+# Secrets, vaults, credentials, and keys
+inventory/group_vars/*/vault.yml
+inventory/host_vars/*/vault.yml
+group_vars/*/vault.yml
+host_vars/*/vault.yml
+**/vault.yml
+.vault_pass
+.vault_pass.txt
+*.vault
+.env
+.env.*
+!.env.example
+secrets/
+*.key
+*.pem
+*.crt
+*.p12
+
+# Local backups and runtime state
+backups/
+*.db
+*.sqlite
+*.sqlite3
+*.tar.gz

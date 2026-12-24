@@ -1,0 +1,10 @@
+---
+- name: Restart unbound container
+  community.docker.docker_compose_v2:
+    project_src: "{{ vpn_stack_dir }}"
+    files:
+      - docker-compose.yml
+    services:
+      - unbound
+    state: restarted
+  when: vpn_stack_unbound_was_running | default(false) | bool

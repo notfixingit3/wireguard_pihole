@@ -1,0 +1,272 @@
+---
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - "rewrite/**"
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-validate:
+    name: YAML, Ansible, Python, Compose, Unbound, ShellCheck & Secret Validation
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository (full history for gitleaks)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned Ansible, yamllint, and ansible-lint
+        run: |
+          python -m pip install --upgrade pip
+          pip install \
+            ansible-core==2.20.1 \
+            ansible-lint==26.1.1 \
+            yamllint==1.38.0 \
+            jinja2 \
+            pyyaml
+
+      - name: Install required Ansible collections
+        run: ansible-galaxy collection install -r collections/requirements.yml
+
+      - name: Run yamllint
+        run: yamllint .
+
+      - name: Verify inventory loads group_vars for standalone playbooks
+        run: |
+          python3 - <<'PY'
+          import json, subprocess
+
+          out = subprocess.check_output(
+              ["ansible-inventory", "-i", "inventory/hosts.ini.example", "--list"],
+              text=True,
+          )
+          inv = json.loads(out)
+          hostvars = inv["_meta"]["hostvars"]["vpn-do-1"]
+          required = [
+              "vpn_stack_dir",
+              "wg_port",
+              "pihole_image",
+              "unbound_image",
+              "legacy_backup_dir",
+              "vpn_allow_legacy_host",
+              "vpn_allow_non_loopback_ui",
+              "docker_apt_suite",
+          ]
+          missing = [k for k in required if k not in hostvars]
+          assert not missing, f"Missing group_vars in inventory hostvars: {missing}"
+          print("Verified inventory/group_vars loaded cleanly:", {k: hostvars[k] for k in required})
+          PY
+
+      - name: Run ansible-playbook syntax checks on all playbooks
+        run: |
+          for pb in site.yml playbooks/deploy.yml playbooks/migrate_backup.yml playbooks/update.yml; do
+            ansible-playbook -i inventory/hosts.ini.example --syntax-check "$pb"
+          done
+
+      - name: Run ansible-lint
+        run: ansible-lint
+
+      - name: Compile and test Python helper scripts against sample SQLite databases
+        run: |
+          python3 -m py_compile \
+            roles/vpn_stack/files/inspect_wg_easy_db.py \
+            roles/vpn_stack/files/generate_secret.py \
+            scripts/backup_sqlite.py
+          python3 - <<'PY'
+          import json, os, pathlib, sqlite3, stat, subprocess, tempfile
+
+          with tempfile.TemporaryDirectory() as td:
+              td_path = pathlib.Path(td)
+
+              # 1. inspect_wg_easy_db.py: missing DB
+              missing = td_path / "missing.db"
+              out = subprocess.check_output(["python3", "roles/vpn_stack/files/inspect_wg_easy_db.py", str(missing)], text=True)
+              assert json.loads(out) == {"db_exists": False, "initialized": False, "port": None}
+
+              # 2. inspect_wg_easy_db.py: empty SQLite DB (not initialized)
+              empty_db = td_path / "empty.db"
+              sqlite3.connect(empty_db).close()
+              out = subprocess.check_output(["python3", "roles/vpn_stack/files/inspect_wg_easy_db.py", str(empty_db)], text=True)
+              assert json.loads(out) == {"db_exists": True, "initialized": False, "port": None}
+
+              # 3. inspect_wg_easy_db.py: initialized wg-easy v15 schema
+              init_db = td_path / "wg-easy.db"
+              con = sqlite3.connect(init_db)
+              con.execute("CREATE TABLE general_table (id INTEGER PRIMARY KEY, setup_step INTEGER NOT NULL)")
+              con.execute("CREATE TABLE users_table (id INTEGER PRIMARY KEY, username TEXT NOT NULL)")
+              con.execute("CREATE TABLE interfaces_table (name TEXT PRIMARY KEY, port INTEGER NOT NULL)")
+              con.execute("INSERT INTO general_table VALUES (1, 0)")
+              con.execute("INSERT INTO users_table VALUES (1, 'vpnadmin')")
+              con.execute("INSERT INTO interfaces_table VALUES ('wg0', 443)")
+              con.commit()
+              con.close()
+              out = subprocess.check_output(["python3", "roles/vpn_stack/files/inspect_wg_easy_db.py", str(init_db)], text=True)
+              assert json.loads(out) == {"db_exists": True, "initialized": True, "port": 443}
+
+              # 4. inspect_wg_easy_db.py: corrupt DB must fail non-zero (never assume uninitialized)
+              corrupt_db = td_path / "corrupt.db"
+              corrupt_db.write_bytes(b"not a valid sqlite database file")
+              res = subprocess.run(["python3", "roles/vpn_stack/files/inspect_wg_easy_db.py", str(corrupt_db)], capture_output=True, text=True)
+              assert res.returncode != 0, "Corrupt DB must fail non-zero"
+
+              # 5. backup_sqlite.py: online backup preserves data and mode 0600
+              dst_db = td_path / "gravity-backup.db"
+              subprocess.run(["python3", "scripts/backup_sqlite.py", str(init_db), str(dst_db)], check=True)
+              assert stat.S_IMODE(os.stat(dst_db).st_mode) == 0o600
+              con2 = sqlite3.connect(dst_db)
+              assert con2.execute("SELECT port FROM interfaces_table").fetchone() == (443,)
+              con2.close()
+
+              # 6. generate_secret.py: atomic 0600 creation and no overwrite
+              sec_file = td_path / "secret"
+              subprocess.run(["python3", "roles/vpn_stack/files/generate_secret.py", str(sec_file)], check=True)
+              first_val = sec_file.read_text().strip()
+              assert len(first_val) == 32 and first_val.isalnum()
+              assert stat.S_IMODE(os.stat(sec_file).st_mode) == 0o600
+              subprocess.run(["python3", "roles/vpn_stack/files/generate_secret.py", str(sec_file)], check=True)
+              assert sec_file.read_text().strip() == first_val
+          print("All Python helper script compile & functional tests passed!")
+          PY
+
+      - name: Render and validate Docker Compose, .env escaping, IPv6 binds, and Unbound config
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, subprocess, tempfile, yaml
+          from jinja2 import Environment, FileSystemLoader
+
+          defaults = yaml.safe_load(pathlib.Path("inventory/group_vars/all/main.yml").read_text())
+          env = Environment(loader=FileSystemLoader("roles/vpn_stack/templates"), keep_trailing_newline=True)
+          env.filters["bool"] = lambda v: v if isinstance(v, bool) else str(v).strip().lower() in ("true", "yes", "1", "on")
+          env.filters["to_json"] = json.dumps
+
+          test_passwords = [
+              "SimpleAlphaNum1234567890abcdefgh",
+              'Tricky$TZ#pass"with\\chars',
+              "Has'SingleQuote$TZ\"And\\Slash",
+          ]
+
+          for ipv6 in (False, True):
+              for mode in ("recursive", "dot"):
+                  for bind_ip in ("127.0.0.1", "::1"):
+                      for pw in (test_passwords if bind_ip == "127.0.0.1" else [test_passwords[0]]):
+                          ctx = dict(defaults)
+                          ctx.update({
+                              "vpn_enable_ipv6": ipv6,
+                              "unbound_mode": mode,
+                              "wg_easy_ui_bind_ip": bind_ip,
+                              "pihole_ui_bind_ip": bind_ip,
+                              "vpn_stack_effective_public_host": "vpn.example.com",
+                              "vpn_stack_effective_allowed_ips": "0.0.0.0/0,::/0" if ipv6 else "0.0.0.0/0",
+                              "vpn_stack_resolved_wg_password": pw,
+                              "vpn_stack_resolved_pihole_password": pw,
+                          })
+                          with tempfile.TemporaryDirectory() as td:
+                              td_path = pathlib.Path(td)
+                              (td_path / ".env").write_text(env.get_template("env.j2").render(**ctx))
+                              (td_path / "docker-compose.yml").write_text(env.get_template("docker-compose.yml.j2").render(**ctx))
+                              (td_path / "docker-compose.init.yml").write_text(env.get_template("docker-compose.init.yml.j2").render(**ctx))
+                              unbound_dir = td_path / "unbound"
+                              unbound_dir.mkdir(mode=0o755)
+                              unbound_file = unbound_dir / "vpn-stack.conf"
+                              unbound_file.write_text(env.get_template("unbound.conf.j2").render(**ctx))
+                              unbound_file.chmod(0o644)
+
+                              res = subprocess.run(
+                                  ["docker", "compose", "--project-directory", td, "-f", str(td_path / "docker-compose.yml"), "config", "--format", "json"],
+                                  check=True, capture_output=True, text=True,
+                              )
+                              cfg = json.loads(res.stdout)
+                              pihole_env = cfg["services"]["pihole"]["environment"]
+                              expected_escaped = pw.replace("$", "$$")
+                              assert pihole_env["FTLCONF_webserver_api_password"] == expected_escaped
+                              pihole_ports = cfg["services"]["pihole"].get("ports", [])
+                              assert all(str(p.get("target")) != "53" for p in pihole_ports), "Port 53 must never be published"
+                              assert "HOST" not in cfg["services"]["wg-easy"]["environment"]
+
+                              res_init = subprocess.run(
+                                  [
+                                      "docker", "compose", "--project-directory", td,
+                                      "-f", str(td_path / "docker-compose.yml"),
+                                      "-f", str(td_path / "docker-compose.init.yml"),
+                                      "config", "--format", "json",
+                                  ],
+                                  check=True, capture_output=True, text=True,
+                              )
+                              cfg_init = json.loads(res_init.stdout)
+                              assert cfg_init["services"]["wg-easy"]["environment"]["INIT_PASSWORD"] == expected_escaped
+
+                              if bind_ip == "127.0.0.1" and pw == test_passwords[0]:
+                                  subprocess.run(
+                                      [
+                                          "docker", "run", "--rm",
+                                          "-v", f"{unbound_dir}:/etc/unbound/custom.conf.d:ro",
+                                          "--entrypoint", "unbound-checkconf",
+                                          defaults["unbound_image"],
+                                      ],
+                                      check=True,
+                                  )
+          print("Docker Compose, .env escaping, IPv6 binds, and unbound-checkconf validations all passed!")
+          PY
+
+      - name: Verify configured container image tags exist for amd64 and arm64
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, subprocess, yaml
+
+          defaults = yaml.safe_load(pathlib.Path("inventory/group_vars/all/main.yml").read_text())
+          for key in ("wg_easy_image", "pihole_image", "unbound_image"):
+              img = defaults[key]
+              out = subprocess.check_output(["docker", "manifest", "inspect", img], text=True)
+              manifest = json.loads(out)
+              archs = {
+                  m["platform"]["architecture"]
+                  for m in manifest.get("manifests", [])
+                  if m.get("platform", {}).get("os") == "linux"
+              }
+              assert {"amd64", "arm64"}.issubset(archs), f"{img} missing amd64/arm64 manifests: {archs}"
+              print(f"Verified multi-arch manifest for {img}: {sorted(archs)}")
+          PY
+
+      - name: Lint rendered firewall shell script with ShellCheck
+        run: |
+          python3 - <<'PY'
+          import pathlib, subprocess, tempfile, yaml
+          from jinja2 import Environment, FileSystemLoader
+
+          defaults = yaml.safe_load(pathlib.Path("inventory/group_vars/all/main.yml").read_text())
+          env = Environment(loader=FileSystemLoader("roles/firewall/templates"), keep_trailing_newline=True)
+          env.filters["bool"] = lambda v: v if isinstance(v, bool) else str(v).strip().lower() in ("true", "yes", "1", "on")
+
+          for ipv6 in (False, True):
+              ctx = dict(defaults, vpn_enable_ipv6=ipv6, firewall_ext_if="eth0")
+              rendered = env.get_template("vpn-docker-user-rules.sh.j2").render(**ctx)
+              with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False) as f:
+                  f.write(rendered)
+                  script_path = f.name
+              subprocess.run(["bash", "-n", script_path], check=True)
+              subprocess.run(["shellcheck", script_path], check=True)
+          print("ShellCheck passed for IPv4 and IPv6 renders of vpn-docker-user-rules.sh.j2!")
+          PY
+
+      - name: Run pinned gitleaks secret scan (working tree and git history)
+        run: |
+          docker run --rm -w /repo -v "${{ github.workspace }}:/repo:ro" \
+            ghcr.io/gitleaks/gitleaks:v8.30.1 dir /repo --redact --verbose
+          docker run --rm -w /repo \
+            -e GIT_CONFIG_COUNT=1 \
+            -e GIT_CONFIG_KEY_0=safe.directory \
+            -e GIT_CONFIG_VALUE_0='*' \
+            -v "${{ github.workspace }}:/repo:ro" \
+            ghcr.io/gitleaks/gitleaks:v8.30.1 git /repo --redact --verbose

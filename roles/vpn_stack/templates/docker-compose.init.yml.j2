@@ -1,0 +1,15 @@
+---
+# Temporary one-time bootstrap override for wg-easy v15 unattended setup.
+# Automatically deleted by Ansible immediately after /api/setup/status reports done=true.
+services:
+  wg-easy:
+    environment:
+      INIT_ENABLED: "true"
+      INIT_USERNAME: {{ (wg_easy_admin_username | replace('$', '$$')) | to_json }}
+      INIT_PASSWORD: {{ (vpn_stack_resolved_wg_password | replace('$', '$$')) | to_json }}
+      INIT_HOST: {{ (vpn_stack_effective_public_host | replace('$', '$$')) | to_json }}
+      INIT_PORT: "{{ wg_port }}"
+      INIT_DNS: "{{ vpn_pihole_ip_v4 }}"
+      INIT_IPV4_CIDR: "{{ wg_ipv4_cidr }}"
+      INIT_IPV6_CIDR: "{{ wg_ipv6_cidr }}"
+      INIT_ALLOWED_IPS: "{{ vpn_stack_effective_allowed_ips }}"

@@ -1,0 +1,15 @@
+[Unit]
+Description=Apply fail-closed DOCKER-USER ingress filtering rules for VPN stack
+After=docker.service firewalld.service
+Wants=docker.service
+PartOf=docker.service
+ReloadPropagatedFrom=firewalld.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/vpn-docker-user-rules.sh
+ExecReload=/usr/local/sbin/vpn-docker-user-rules.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

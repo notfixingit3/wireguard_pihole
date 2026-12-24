@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Managed by Ansible - fail-closed atomic DOCKER-USER ingress filtering for Enterprise Linux.
+# Preserves Docker's native firewalld docker zone while blocking unsolicited external
+# ingress to containers except the configured WireGuard UDP port.
+#
+# NOTE: Matching --dport "${WG_PORT}" in filter/DOCKER-USER happens AFTER nat/PREROUTING
+# DNAT and relies on host port == container ListenPort (wg_port:wg_port/udp).
+# Rules are applied atomically via *-restore --noflush (no gap between flush and append).
+set -euo pipefail
+
+EXT_IF="{{ firewall_ext_if }}"
+WG_PORT="{{ wg_port }}"
+
+wait_for_chain() {
+  local ipt_bin="$1"
+  local attempt
+  for attempt in $(seq 1 10); do
+    if "${ipt_bin}" -nL DOCKER-USER >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 1
+  done
+  echo "ERROR: ${ipt_bin} DOCKER-USER chain did not appear after 10s (attempt ${attempt})." >&2
+  return 1
+}
+
+apply_rules() {
+  local ipt_bin="$1"
+  local restore_bin="$2"
+  if ! command -v "${ipt_bin}" >/dev/null 2>&1 || ! command -v "${restore_bin}" >/dev/null 2>&1; then
+    echo "ERROR: ${ipt_bin} or ${restore_bin} not found; cannot enforce DOCKER-USER policy." >&2
+    return 1
+  fi
+
+  wait_for_chain "${ipt_bin}"
+
+  "${restore_bin}" --noflush <<EOF
+*filter
+:DOCKER-USER - [0:0]
+-A DOCKER-USER -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN
+-A DOCKER-USER ! -i ${EXT_IF} -j RETURN
+-A DOCKER-USER -i ${EXT_IF} -p udp --dport ${WG_PORT} -j RETURN
+-A DOCKER-USER -i ${EXT_IF} -j DROP
+-A DOCKER-USER -j RETURN
+COMMIT
+EOF
+
+  # Verify fail-closed DROP rule is active
+  if ! "${ipt_bin}" -C DOCKER-USER -i "${EXT_IF}" -j DROP >/dev/null 2>&1; then
+    echo "ERROR: Failed to verify ${ipt_bin} DOCKER-USER DROP rule on ${EXT_IF}." >&2
+    return 1
+  fi
+}
+
+apply_rules iptables iptables-restore
+{% if vpn_enable_ipv6 | bool %}
+apply_rules ip6tables ip6tables-restore
+{% endif %}

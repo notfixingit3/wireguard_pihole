@@ -1,5 +1,0 @@
-[all:vars]
-#ansible_user=someusername
-
-[wg_vpn]
-10.10.10.99 hostname=vpn-do-ams3

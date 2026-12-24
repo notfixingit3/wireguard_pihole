@@ -1,0 +1,24 @@
+---
+# Pulls newer image digests for the tags configured in inventory/group_vars/all/main.yml
+# and refreshes Pi-hole v6 gravity blocklists.
+# Note: To move pinned tags (e.g. pihole_image or unbound_image) to a newer version,
+# update the tag in inventory/group_vars/all/main.yml and run site.yml first (or re-render
+# docker-compose.yml before running this playbook).
+- name: Update VPN stack container images and Pi-hole gravity lists
+  hosts: vpn_servers
+  become: true
+
+  tasks:
+    - name: Pull latest digests for configured container images and recreate changed containers
+      community.docker.docker_compose_v2:
+        project_src: "{{ vpn_stack_dir }}"
+        files:
+          - docker-compose.yml
+        state: present
+        pull: always
+        remove_orphans: true
+
+    - name: Refresh Pi-hole v6 gravity blocklists
+      ansible.builtin.command:
+        cmd: docker exec pihole pihole -g
+      changed_when: true

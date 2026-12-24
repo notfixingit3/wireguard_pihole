@@ -1,0 +1,90 @@
+---
+- name: Ensure UFW is installed on Debian/Ubuntu
+  ansible.builtin.apt:
+    name: ufw
+    state: present
+
+# NOTE: Switching ssh_allowed_cidrs from a restricted CIDR list back to [] re-opens
+# unrestricted SSH without automatically deleting previously added per-CIDR UFW rules;
+# prune stale per-CIDR rules manually with 'ufw status numbered' and 'ufw delete <num>'.
+- name: Allow SSH from any source when ssh_allowed_cidrs is empty
+  community.general.ufw:
+    rule: allow
+    port: "{{ ssh_port | string }}"
+    proto: tcp
+    comment: "SSH access"
+  when: ssh_allowed_cidrs | length == 0
+
+- name: Allow SSH only from configured management CIDRs
+  community.general.ufw:
+    rule: allow
+    src: "{{ item }}"
+    port: "{{ ssh_port | string }}"
+    proto: tcp
+    comment: "SSH access (restricted)"
+  loop: "{{ ssh_allowed_cidrs }}"
+  when: ssh_allowed_cidrs | length > 0
+
+- name: Remove unrestricted SSH rule when ssh_allowed_cidrs is configured
+  community.general.ufw:
+    rule: allow
+    port: "{{ ssh_port | string }}"
+    proto: tcp
+    delete: true
+  when: ssh_allowed_cidrs | length > 0
+
+- name: Allow WireGuard UDP port publicly
+  community.general.ufw:
+    rule: allow
+    port: "{{ wg_port | string }}"
+    proto: udp
+    comment: "WireGuard VPN"
+
+- name: Set UFW default policies
+  community.general.ufw:
+    direction: "{{ item.direction }}"
+    policy: "{{ item.policy }}"
+  loop:
+    - direction: incoming
+      policy: deny
+    - direction: outgoing
+      policy: allow
+    - direction: routed
+      policy: deny
+
+- name: Configure DOCKER-USER IPv4 ingress filtering in /etc/ufw/after.rules
+  ansible.builtin.blockinfile:
+    path: /etc/ufw/after.rules
+    marker: "# {mark} ANSIBLE MANAGED DOCKER-USER"
+    state: "{{ 'present' if (firewall_enable_docker_user | bool) else 'absent' }}"
+    # NOTE: --dport {{ wg_port }} matches post-DNAT and relies on host port == container port.
+    block: |
+      *filter
+      :DOCKER-USER - [0:0]
+      -A DOCKER-USER -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN
+      -A DOCKER-USER ! -i {{ firewall_ext_if }} -j RETURN
+      -A DOCKER-USER -i {{ firewall_ext_if }} -p udp --dport {{ wg_port }} -j RETURN
+      -A DOCKER-USER -i {{ firewall_ext_if }} -j DROP
+      -A DOCKER-USER -j RETURN
+      COMMIT
+  notify: Reload ufw
+
+- name: Configure DOCKER-USER IPv6 ingress filtering in /etc/ufw/after6.rules
+  ansible.builtin.blockinfile:
+    path: /etc/ufw/after6.rules
+    marker: "# {mark} ANSIBLE MANAGED DOCKER-USER"
+    state: "{{ 'present' if (firewall_enable_docker_user | bool and vpn_enable_ipv6 | bool) else 'absent' }}"
+    block: |
+      *filter
+      :DOCKER-USER - [0:0]
+      -A DOCKER-USER -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN
+      -A DOCKER-USER ! -i {{ firewall_ext_if }} -j RETURN
+      -A DOCKER-USER -i {{ firewall_ext_if }} -p udp --dport {{ wg_port }} -j RETURN
+      -A DOCKER-USER -i {{ firewall_ext_if }} -j DROP
+      -A DOCKER-USER -j RETURN
+      COMMIT
+  notify: Reload ufw
+
+- name: Enable UFW service and firewall
+  community.general.ufw:
+    state: enabled
