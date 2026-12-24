@@ -32,7 +32,7 @@
     vpn_stack_effective_public_host: >-
       {{ vpn_public_host
          if (vpn_public_host | length > 0)
-         else (ansible_host | default(ansible_default_ipv4.address | default(''))) }}
+         else (ansible_host | default(ansible_facts['default_ipv4']['address'] | default(''))) }}
     vpn_stack_effective_allowed_ips: >-
       {{ '0.0.0.0/0,::/0'
          if (vpn_enable_ipv6 | bool and wg_allowed_ips == '0.0.0.0/0')
@@ -240,20 +240,19 @@
         pull: missing
         remove_orphans: true
 
-    - name: Wait for wg-easy v15 API to report setup completion (done == true)
-      ansible.builtin.uri:
-        url: "http://{{ vpn_stack_wg_ui_url_host }}:{{ wg_easy_ui_port }}/api/setup/status"
-        method: GET
-        return_content: true
-        status_code: 200
-        timeout: 5
+    - name: Wait for wg-easy v15 SQLite database to report setup completion
+      ansible.builtin.script:
+        cmd: "inspect_wg_easy_db.py {{ (vpn_stack_dir ~ '/data/wg-easy/wg-easy.db') | quote }}"
+        executable: python3
       register: vpn_stack_wg_setup_status
+      changed_when: false
       retries: 30
       delay: 3
       until:
-        - vpn_stack_wg_setup_status.status == 200
-        - vpn_stack_wg_setup_status.json is defined
-        - vpn_stack_wg_setup_status.json.done | default(false) | bool
+        - vpn_stack_wg_setup_status.rc == 0
+        - (vpn_stack_wg_setup_status.stdout | default('') | trim) | length > 0
+        - (vpn_stack_wg_setup_status.stdout | from_json).db_exists | default(false) | bool
+        - (vpn_stack_wg_setup_status.stdout | from_json).initialized | default(false) | bool
   always:
     - name: Remove one-time docker-compose.init.yml so INIT_PASSWORD does not linger
       ansible.builtin.file:

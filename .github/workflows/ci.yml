@@ -70,6 +70,8 @@ jobs:
           PY
 
       - name: Run ansible-playbook syntax checks on all playbooks
+        env:
+          ANSIBLE_INJECT_FACTS_AS_VARS: "false"
         run: |
           for pb in site.yml playbooks/deploy.yml playbooks/migrate_backup.yml playbooks/update.yml; do
             ansible-playbook -i inventory/hosts.ini.example --syntax-check "$pb"
@@ -85,7 +87,7 @@ jobs:
             roles/vpn_stack/files/generate_secret.py \
             scripts/backup_sqlite.py
           python3 - <<'PY'
-          import json, os, pathlib, sqlite3, stat, subprocess, tempfile
+          import json, os, pathlib, sqlite3, stat, subprocess, tempfile, threading, time
 
           with tempfile.TemporaryDirectory() as td:
               td_path = pathlib.Path(td)
@@ -95,13 +97,39 @@ jobs:
               out = subprocess.check_output(["python3", "roles/vpn_stack/files/inspect_wg_easy_db.py", str(missing)], text=True)
               assert json.loads(out) == {"db_exists": False, "initialized": False, "port": None}
 
-              # 2. inspect_wg_easy_db.py: empty SQLite DB (not initialized)
+              # 2. inspect_wg_easy_db.py: 0-byte DB file (not yet populated)
+              zero_db = td_path / "zero.db"
+              zero_db.write_bytes(b"")
+              out = subprocess.check_output(["python3", "roles/vpn_stack/files/inspect_wg_easy_db.py", str(zero_db)], text=True)
+              assert json.loads(out) == {"db_exists": True, "initialized": False, "port": None}
+
+              # 3. inspect_wg_easy_db.py: empty SQLite DB (not initialized)
               empty_db = td_path / "empty.db"
               sqlite3.connect(empty_db).close()
               out = subprocess.check_output(["python3", "roles/vpn_stack/files/inspect_wg_easy_db.py", str(empty_db)], text=True)
               assert json.loads(out) == {"db_exists": True, "initialized": False, "port": None}
 
-              # 3. inspect_wg_easy_db.py: initialized wg-easy v15 schema
+              # 4. inspect_wg_easy_db.py: partial bootstrap states (setup_step != 0 or 0 users)
+              partial_db = td_path / "partial.db"
+              con = sqlite3.connect(partial_db)
+              con.execute("CREATE TABLE general_table (id INTEGER PRIMARY KEY, setup_step INTEGER NOT NULL)")
+              con.execute("CREATE TABLE users_table (id INTEGER PRIMARY KEY, username TEXT NOT NULL)")
+              con.execute("CREATE TABLE interfaces_table (name TEXT PRIMARY KEY, port INTEGER NOT NULL)")
+              con.execute("INSERT INTO general_table VALUES (1, 2)")
+              con.execute("INSERT INTO users_table VALUES (1, 'vpnadmin')")
+              con.execute("INSERT INTO interfaces_table VALUES ('wg0', 443)")
+              con.commit()
+              out = subprocess.check_output(["python3", "roles/vpn_stack/files/inspect_wg_easy_db.py", str(partial_db)], text=True)
+              assert json.loads(out) == {"db_exists": True, "initialized": False, "port": 443}
+
+              con.execute("UPDATE general_table SET setup_step = 0")
+              con.execute("DELETE FROM users_table")
+              con.commit()
+              con.close()
+              out = subprocess.check_output(["python3", "roles/vpn_stack/files/inspect_wg_easy_db.py", str(partial_db)], text=True)
+              assert json.loads(out) == {"db_exists": True, "initialized": False, "port": 443}
+
+              # 5. inspect_wg_easy_db.py: initialized wg-easy v15 schema
               init_db = td_path / "wg-easy.db"
               con = sqlite3.connect(init_db)
               con.execute("CREATE TABLE general_table (id INTEGER PRIMARY KEY, setup_step INTEGER NOT NULL)")
@@ -115,13 +143,42 @@ jobs:
               out = subprocess.check_output(["python3", "roles/vpn_stack/files/inspect_wg_easy_db.py", str(init_db)], text=True)
               assert json.loads(out) == {"db_exists": True, "initialized": True, "port": 443}
 
-              # 4. inspect_wg_easy_db.py: corrupt DB must fail non-zero (never assume uninitialized)
+              # 6. inspect_wg_easy_db.py: active WAL-mode DB and transient lock wait
+              wal_db = td_path / "wg easy #wal?.db"
+              con_wal = sqlite3.connect(wal_db, isolation_level=None)
+              con_wal.execute("PRAGMA journal_mode=WAL")
+              con_wal.execute("CREATE TABLE general_table (id INTEGER PRIMARY KEY, setup_step INTEGER NOT NULL)")
+              con_wal.execute("CREATE TABLE users_table (id INTEGER PRIMARY KEY, username TEXT NOT NULL)")
+              con_wal.execute("CREATE TABLE interfaces_table (name TEXT PRIMARY KEY, port INTEGER NOT NULL)")
+              con_wal.execute("INSERT INTO general_table VALUES (1, 0)")
+              con_wal.execute("INSERT INTO users_table VALUES (1, 'vpnadmin')")
+              con_wal.execute("INSERT INTO interfaces_table VALUES ('wg0', 443)")
+              out = subprocess.check_output(["python3", "roles/vpn_stack/files/inspect_wg_easy_db.py", str(wal_db)], text=True)
+              assert json.loads(out) == {"db_exists": True, "initialized": True, "port": 443}
+              con_wal.close()
+
+              locked = threading.Event()
+              def hold_brief_lock():
+                  lock_con = sqlite3.connect(init_db, isolation_level=None)
+                  lock_con.execute("BEGIN EXCLUSIVE")
+                  locked.set()
+                  time.sleep(0.4)
+                  lock_con.execute("COMMIT")
+                  lock_con.close()
+              t = threading.Thread(target=hold_brief_lock)
+              t.start()
+              locked.wait(timeout=5.0)
+              out = subprocess.check_output(["python3", "roles/vpn_stack/files/inspect_wg_easy_db.py", str(init_db)], text=True)
+              t.join()
+              assert json.loads(out) == {"db_exists": True, "initialized": True, "port": 443}
+
+              # 7. inspect_wg_easy_db.py: corrupt DB must fail non-zero (never assume uninitialized)
               corrupt_db = td_path / "corrupt.db"
               corrupt_db.write_bytes(b"not a valid sqlite database file")
               res = subprocess.run(["python3", "roles/vpn_stack/files/inspect_wg_easy_db.py", str(corrupt_db)], capture_output=True, text=True)
               assert res.returncode != 0, "Corrupt DB must fail non-zero"
 
-              # 5. backup_sqlite.py: online backup preserves data and mode 0600
+              # 8. backup_sqlite.py: online backup preserves data and mode 0600
               dst_db = td_path / "gravity-backup.db"
               subprocess.run(["python3", "scripts/backup_sqlite.py", str(init_db), str(dst_db)], check=True)
               assert stat.S_IMODE(os.stat(dst_db).st_mode) == 0o600
@@ -129,7 +186,7 @@ jobs:
               assert con2.execute("SELECT port FROM interfaces_table").fetchone() == (443,)
               con2.close()
 
-              # 6. generate_secret.py: atomic 0600 creation and no overwrite
+              # 9. generate_secret.py: atomic 0600 creation and no overwrite
               sec_file = td_path / "secret"
               subprocess.run(["python3", "roles/vpn_stack/files/generate_secret.py", str(sec_file)], check=True)
               first_val = sec_file.read_text().strip()

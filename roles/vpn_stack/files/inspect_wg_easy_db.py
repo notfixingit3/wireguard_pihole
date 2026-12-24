@@ -10,6 +10,7 @@ import json
 import os
 import sqlite3
 import sys
+from urllib.parse import quote
 
 
 def inspect_db(db_path: str) -> dict:
@@ -19,7 +20,8 @@ def inspect_db(db_path: str) -> dict:
     res = {"db_exists": True, "initialized": False, "port": None}
     con = None
     try:
-        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
+        uri_path = quote(os.path.abspath(db_path))
+        con = sqlite3.connect(f"file:{uri_path}?mode=ro", uri=True, timeout=5.0)
         cur = con.cursor()
         tables = {
             row[0]
@@ -34,8 +36,11 @@ def inspect_db(db_path: str) -> dict:
             users = cur.execute("SELECT COUNT(*) FROM users_table").fetchone()
             if (
                 step is not None
+                and isinstance(step[0], int)
+                and not isinstance(step[0], bool)
                 and step[0] == 0
                 and users is not None
+                and isinstance(users[0], int)
                 and users[0] > 0
             ):
                 res["initialized"] = True

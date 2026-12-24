@@ -18,5 +18,5 @@
     name: vpn-docker-user.service
     state: restarted
   when:
-    - ansible_os_family == 'RedHat'
+    - ansible_facts['os_family'] == 'RedHat'
     - firewall_enable_docker_user | bool

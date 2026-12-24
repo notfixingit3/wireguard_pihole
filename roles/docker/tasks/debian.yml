@@ -4,11 +4,11 @@
     docker_effective_apt_suite: >-
       {{ docker_apt_suite
          if (docker_apt_suite | length > 0)
-         else ansible_distribution_release }}
+         else ansible_facts['distribution_release'] }}
 
 - name: Verify Docker official APT repository publishes the target suite
   ansible.builtin.uri:
-    url: "https://download.docker.com/linux/{{ ansible_distribution | lower }}/dists/{{ docker_effective_apt_suite }}/Release"
+    url: "https://download.docker.com/linux/{{ ansible_facts['distribution'] | lower }}/dists/{{ docker_effective_apt_suite }}/Release"
     method: HEAD
     status_code: 200
     timeout: 15
@@ -21,7 +21,7 @@
       - docker_apt_suite_check.status == 200
     fail_msg: >-
       Docker's official APT repository did not return HTTP 200 for suite
-      '{{ docker_effective_apt_suite }}' ({{ ansible_distribution | lower }};
+      '{{ docker_effective_apt_suite }}' ({{ ansible_facts['distribution'] | lower }};
       status={{ docker_apt_suite_check.status | default('unreachable') }}).
       Check outbound HTTPS connectivity or override 'docker_apt_suite' in
       inventory/group_vars/all/main.yml (for example, 'noble' if a newer release
@@ -49,7 +49,7 @@
 
 - name: Download official Docker GPG key
   ansible.builtin.get_url:
-    url: "https://download.docker.com/linux/{{ ansible_distribution | lower }}/gpg"
+    url: "https://download.docker.com/linux/{{ ansible_facts['distribution'] | lower }}/gpg"
     dest: /etc/apt/keyrings/docker.asc
     owner: root
     group: root
@@ -61,7 +61,7 @@
     types:
       - deb
     uris:
-      - "https://download.docker.com/linux/{{ ansible_distribution | lower }}"
+      - "https://download.docker.com/linux/{{ ansible_facts['distribution'] | lower }}"
     suites:
       - "{{ docker_effective_apt_suite }}"
     components:

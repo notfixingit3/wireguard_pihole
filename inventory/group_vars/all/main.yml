@@ -6,7 +6,7 @@ vpn_stack_dir: /opt/vpn-stack
 vpn_timezone: UTC
 
 # Public hostname or IP written into generated WireGuard client configs (INIT_HOST).
-# Leave empty to default to inventory ansible_host (or ansible_default_ipv4.address).
+# Leave empty to default to inventory ansible_host (or ansible_facts['default_ipv4']['address']).
 # NOTE: Applied only on initial wg-easy bootstrap; change in wg-easy Admin UI afterward.
 vpn_public_host: ""
 
@@ -24,7 +24,7 @@ system_upgrade_packages: false
 vpn_allow_legacy_host: false
 
 # Optional override for Docker's APT suite codename on Debian/Ubuntu (e.g. "noble").
-# Leave empty to use ansible_distribution_release (noble, resolute, bookworm, trixie).
+# Leave empty to use ansible_facts['distribution_release'] (noble, resolute, bookworm, trixie).
 docker_apt_suite: ""
 
 # ==============================================================================
@@ -41,7 +41,7 @@ ssh_port: 22
 ssh_allowed_cidrs: []
 
 # External network interface for DOCKER-USER ingress filtering.
-# Leave empty to auto-detect from ansible_default_ipv4.interface.
+# Leave empty to auto-detect from ansible_facts['default_ipv4']['interface'].
 firewall_external_interface: ""
 
 # Install defense-in-depth DOCKER-USER rules blocking unsolicited external traffic
