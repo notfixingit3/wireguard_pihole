@@ -1,0 +1,55 @@
+---
+# Additively ensure the managed Pi-hole v6 adlists exist, via the authenticated REST API.
+# Shared by roles/vpn_stack (site.yml) and playbooks/update.yml (include_role tasks_from).
+# Set vpn_stack_adlists_run_gravity: false to skip the conditional "pihole -g" (update.yml
+# already refreshes gravity unconditionally).
+- name: Read persisted Pi-hole API password for adlist management
+  ansible.builtin.slurp:
+    src: "{{ vpn_stack_dir }}/secrets/pihole_api_password"
+  register: vpn_stack_adlists_password_raw
+  no_log: true
+
+- name: Resolve Pi-hole API base URL and adlist helper arguments
+  ansible.builtin.set_fact:
+    vpn_stack_adlists_api_url: >-
+      http://{{ ('[' ~ pihole_ui_bind_ip ~ ']') if (':' in pihole_ui_bind_ip)
+      else ('127.0.0.1' if pihole_ui_bind_ip == '0.0.0.0' else pihole_ui_bind_ip) }}:{{ pihole_ui_port }}
+    vpn_stack_adlists_args: >-
+      {{ ((pihole_adlists | map('quote') | list)
+      + (['--reenable'] if (pihole_adlists_reenable | bool) else [])) | join(' ') }}
+
+- name: Ensure managed Pi-hole v6 adlists exist (additive; retries until the API is ready)
+  ansible.builtin.script:
+    cmd: "ensure_pihole_adlists.py {{ vpn_stack_adlists_api_url | quote }} {{ vpn_stack_adlists_args }}"
+    executable: python3
+  environment:
+    PIHOLE_API_PASSWORD: "{{ vpn_stack_adlists_password_raw.content | b64decode | trim }}"
+  register: vpn_stack_adlists_result
+  changed_when: >-
+    vpn_stack_adlists_result.rc == 0 and
+    ((vpn_stack_adlists_result.stdout | from_json).added | length > 0
+    or (vpn_stack_adlists_result.stdout | from_json).enabled | length > 0)
+  failed_when: false  # failure is reported by the next task, since no_log hides this one
+  no_log: true
+
+- name: Fail with the helper's error output (it never contains the password)
+  ansible.builtin.fail:
+    msg: >-
+      Pi-hole adlist helper failed (rc={{ vpn_stack_adlists_result.rc | default('n/a') }}):
+      {{ vpn_stack_adlists_result.stderr | default(vpn_stack_adlists_result.msg | default('unknown error')) }}
+  when: vpn_stack_adlists_result.rc | default(1) != 0
+
+- name: Report managed adlists left disabled by the operator
+  ansible.builtin.debug:
+    msg: >-
+      Left disabled (operator choice; set pihole_adlists_reenable: true to override):
+      {{ (vpn_stack_adlists_result.stdout | from_json).disabled_kept }}
+  when: (vpn_stack_adlists_result.stdout | from_json).disabled_kept | length > 0
+
+- name: Rebuild Pi-hole gravity because adlists changed
+  ansible.builtin.command:
+    cmd: docker exec pihole pihole -g
+  changed_when: true
+  when:
+    - vpn_stack_adlists_result is changed
+    - vpn_stack_adlists_run_gravity | default(true) | bool

@@ -4,13 +4,19 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- Managed default Pi-hole v6 gravity set (`pihole_adlists`): HaGeZi Multi PRO (Adblock), HaGeZi Threat Intelligence Feeds (Adblock), and AssoEchap Stalkerware Indicators, with `pihole_manage_adlists` (opt-out) and `pihole_adlists_reenable` switches in `inventory/group_vars/all/main.yml`.
+- `roles/vpn_stack/files/ensure_pihole_adlists.py` and `roles/vpn_stack/tasks/pihole_adlists.yml`: additive, idempotent adlist management through the authenticated Pi-hole v6 REST API (retries while Pi-hole starts; password passed via environment, not argv). Existing user-added lists and settings are preserved, `gravity.db` is never touched directly, user-disabled managed lists stay disabled unless `pihole_adlists_reenable: true`, and `pihole -g` runs only when something changed.
+- `playbooks/update.yml` now also ensures the managed adlists so day-2 updates converge.
+
 ### Fixed
 - Replaced the nonexistent `wg-easy` v15 HTTP setup-status poll in `roles/vpn_stack` with read-only SQLite polling via `roles/vpn_stack/files/inspect_wg_easy_db.py` (`db_exists == true`, `general_table.setup_step == 0`, and `users_table` count > 0), retrying gracefully across transient startup states (missing DB, SQLite busy/locked, `setup_step != 0`, or 0 users) so first-run deployments complete cleanly and immediately recreate `wg-easy` without `INIT_PASSWORD` in container env.
 - Hardened `roles/vpn_stack/files/inspect_wg_easy_db.py` with SQLite URI path percent-encoding and strict integer `setup_step` / user-count checks while preserving full output and exit-code compatibility.
 
 ### Changed
+- CI byte-compiles `ensure_pihole_adlists.py`.
 - Converted plain injected `ansible_*` fact references across roles, handlers, and playbooks to `ansible_facts['...']` to eliminate `ansible-core` 2.22+ `INJECT_FACTS_AS_VARS` deprecation warnings (while preserving connection/magic variables such as `ansible_host` and `ansible_user` and keeping compatibility with `ansible-core >= 2.16`).
-- Updated `README.md`, `docs/architecture.md`, and CI SQLite helper tests to reflect read-only SQLite/container bootstrap verification.
+- Updated `README.md` ("Adding Extended Blocklists in Pi-hole v6"), `docs/architecture.md`, `docs/migration.md`, and CI SQLite helper tests to reflect read-only SQLite/container bootstrap verification.
 
 ## [2.0.0] - 2026-12-24
 

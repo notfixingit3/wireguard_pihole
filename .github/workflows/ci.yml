@@ -62,6 +62,7 @@ jobs:
               "legacy_backup_dir",
               "vpn_allow_legacy_host",
               "vpn_allow_non_loopback_ui",
+              "pihole_adlists",
               "docker_apt_suite",
           ]
           missing = [k for k in required if k not in hostvars]
@@ -85,6 +86,7 @@ jobs:
           python3 -m py_compile \
             roles/vpn_stack/files/inspect_wg_easy_db.py \
             roles/vpn_stack/files/generate_secret.py \
+            roles/vpn_stack/files/ensure_pihole_adlists.py \
             scripts/backup_sqlite.py
           python3 - <<'PY'
           import json, os, pathlib, sqlite3, stat, subprocess, tempfile, threading, time

@@ -129,6 +129,21 @@ pihole_dnssec: false
 pihole_rate_limit_count: 0
 pihole_rate_limit_interval: 0
 
+# Managed Pi-hole v6 blocklists (gravity adlists), applied through the authenticated
+# Pi-hole v6 REST API (never by editing gravity.db directly). Strictly additive:
+#   * a missing URL is added (enabled) and "pihole -g" runs only when something changed;
+#   * lists you added yourself, and Pi-hole's default list, are never removed or modified;
+#   * a managed list you disabled in the Web UI stays disabled unless
+#     pihole_adlists_reenable is true (the run reports it instead of overriding you);
+#   * removing a URL from this list does NOT delete it from Pi-hole (remove it in the UI).
+pihole_manage_adlists: true
+pihole_adlists:
+  - "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/pro.txt"  # HaGeZi Multi PRO (Adblock)
+  - "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/tif.txt"  # HaGeZi Threat Intelligence Feeds (Adblock)
+  - "https://raw.githubusercontent.com/AssoEchap/stalkerware-indicators/master/generated/hosts"  # AssoEchap Stalkerware Indicators
+# Set true to re-enable managed lists that were disabled in Pi-hole (default respects the disable).
+pihole_adlists_reenable: false
+
 # ==============================================================================
 # Unbound DNS upstream settings
 # ==============================================================================
