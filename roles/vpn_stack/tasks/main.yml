@@ -58,8 +58,8 @@
   ansible.builtin.file:
     path: "{{ item.path }}"
     state: directory
-    owner: root
-    group: root
+    owner: "{{ item.owner | default('root') }}"
+    group: "{{ item.group | default('root') }}"
     mode: "{{ item.mode }}"
   loop:
     - path: "{{ vpn_stack_dir }}"
@@ -68,6 +68,8 @@
       mode: "0700"
     - path: "{{ vpn_stack_dir }}/unbound"
       mode: "0755"
+    - path: "{{ vpn_stack_dir }}/bin"
+      mode: "0750"
     - path: "{{ vpn_stack_dir }}/data"
       mode: "0750"
     - path: "{{ vpn_stack_dir }}/data/wg-easy"
@@ -76,6 +78,18 @@
       mode: "0755"
     - path: "{{ vpn_stack_dir }}/data/pihole/etc-pihole"
       mode: "0755"
+      owner: "{{ pihole_uid }}"
+      group: "{{ pihole_gid }}"
+
+- name: Reconcile Pi-hole etc-pihole contents to pihole_uid:pihole_gid (fixes root-owned data)
+  ansible.builtin.file:
+    path: "{{ vpn_stack_dir }}/data/pihole/etc-pihole"
+    state: directory
+    owner: "{{ pihole_uid }}"
+    group: "{{ pihole_gid }}"
+    recurse: true
+  # Never touches file contents or modes; only repairs ownership so the
+  # in-container pihole user (1000:1000) can write gravity.db and friends.
 
 - name: Check whether Unbound container is already running before stack reconciliation
   ansible.builtin.command:

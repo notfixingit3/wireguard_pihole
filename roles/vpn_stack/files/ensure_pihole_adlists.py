@@ -11,6 +11,8 @@ Behaviour (never destructive; gravity.db is only modified by Pi-hole itself):
   * Lists not named on the command line are never touched.
 Prints one JSON object: {"added": [...], "enabled": [...], "present": [...], "disabled_kept": [...]}.
 Exits non-zero if the API is unreachable/unauthenticated after retries.
+The API password is never printed: all error output is scrubbed of it (defense in
+depth, in case an API error body ever echoes the submitted password back).
 """
 
 import json
@@ -23,6 +25,11 @@ import urllib.request
 
 ATTEMPTS = 30
 DELAY = 3.0
+
+
+def redact(text, secret):
+    """Scrub the API password from text before it can reach stdout/stderr."""
+    return text.replace(secret, "***REDACTED***") if secret else text
 
 
 def api(base, method, path, sid=None, body=None):
@@ -59,7 +66,7 @@ def login(base, password):
         except (urllib.error.URLError, OSError, ValueError) as exc:
             last = str(exc)
         time.sleep(DELAY)
-    print(f"ERROR: Pi-hole API not ready: {last}", file=sys.stderr)
+    print(f"ERROR: Pi-hole API not ready: {redact(str(last), password)}", file=sys.stderr)
     sys.exit(2)
 
 
@@ -106,10 +113,10 @@ def main(argv):
                 result["disabled_kept"].append(url)
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode(errors="replace")[:500]
-        print(f"ERROR: Pi-hole API {exc.code} on {exc.url.split('?')[0]}: {detail}", file=sys.stderr)
+        print(f"ERROR: Pi-hole API {exc.code} on {exc.url.split('?')[0]}: {redact(detail, password)}", file=sys.stderr)
         return 1
     except (urllib.error.URLError, OSError, ValueError, KeyError) as exc:
-        print(f"ERROR: Pi-hole API request failed: {exc!r}", file=sys.stderr)
+        print(f"ERROR: Pi-hole API request failed: {redact(repr(exc), password)}", file=sys.stderr)
         return 1
     finally:
         try:

@@ -3,6 +3,36 @@
 # Shared by roles/vpn_stack (site.yml) and playbooks/update.yml (include_role tasks_from).
 # Set vpn_stack_adlists_run_gravity: false to skip the conditional "pihole -g" (update.yml
 # already refreshes gravity unconditionally).
+- name: Ensure Pi-hole etc-pihole is owned by pihole_uid:pihole_gid (fixes root-owned data)
+  ansible.builtin.file:
+    path: "{{ vpn_stack_dir }}/data/pihole/etc-pihole"
+    state: directory
+    owner: "{{ pihole_uid }}"
+    group: "{{ pihole_gid }}"
+    recurse: true
+  # update.yml includes only this task file, so ownership is reconciled here too
+  # before the helper runs. Idempotent: changed=false when already 1000:1000;
+  # contents and file modes are never modified (chown only).
+
+- name: Ensure VPN stack helper bin directory exists
+  ansible.builtin.file:
+    path: "{{ vpn_stack_dir }}/bin"
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Install Pi-hole adlist helper on the target
+  ansible.builtin.copy:
+    src: ensure_pihole_adlists.py
+    dest: "{{ vpn_stack_dir }}/bin/ensure_pihole_adlists.py"
+    owner: root
+    group: root
+    mode: "0750"
+  # ansible.builtin.script runs helpers under a PTY and merges stderr into
+  # stdout; deploying the helper here and invoking it via ansible.builtin.command
+  # keeps stdout/stderr separate so failures show the helper's real ERROR line.
+
 - name: Read persisted Pi-hole API password for adlist management
   ansible.builtin.slurp:
     src: "{{ vpn_stack_dir }}/secrets/pihole_api_password"
@@ -14,14 +44,11 @@
     vpn_stack_adlists_api_url: >-
       http://{{ ('[' ~ pihole_ui_bind_ip ~ ']') if (':' in pihole_ui_bind_ip)
       else ('127.0.0.1' if pihole_ui_bind_ip == '0.0.0.0' else pihole_ui_bind_ip) }}:{{ pihole_ui_port }}
-    vpn_stack_adlists_args: >-
-      {{ ((pihole_adlists | map('quote') | list)
-      + (['--reenable'] if (pihole_adlists_reenable | bool) else [])) | join(' ') }}
+    vpn_stack_adlists_args: "{{ (pihole_adlists | list) + (['--reenable'] if (pihole_adlists_reenable | bool) else []) }}"
 
 - name: Ensure managed Pi-hole v6 adlists exist (additive; retries until the API is ready)
-  ansible.builtin.script:
-    cmd: "ensure_pihole_adlists.py {{ vpn_stack_adlists_api_url | quote }} {{ vpn_stack_adlists_args }}"
-    executable: python3
+  ansible.builtin.command:
+    argv: "{{ ['python3', (vpn_stack_dir ~ '/bin/ensure_pihole_adlists.py'), vpn_stack_adlists_api_url] + vpn_stack_adlists_args }}"
   environment:
     PIHOLE_API_PASSWORD: "{{ vpn_stack_adlists_password_raw.content | b64decode | trim }}"
   register: vpn_stack_adlists_result
@@ -32,11 +59,12 @@
   failed_when: false  # failure is reported by the next task, since no_log hides this one
   no_log: true
 
-- name: Fail with the helper's error output (it never contains the password)
+- name: Fail with the helper's error output (stdout and stderr never contain the password)
   ansible.builtin.fail:
     msg: >-
       Pi-hole adlist helper failed (rc={{ vpn_stack_adlists_result.rc | default('n/a') }}):
-      {{ vpn_stack_adlists_result.stderr | default(vpn_stack_adlists_result.msg | default('unknown error')) }}
+      {{ [vpn_stack_adlists_result.stderr | default(vpn_stack_adlists_result.msg | default('unknown error')) | trim,
+          vpn_stack_adlists_result.stdout | default('') | trim] | select | join(' | stdout: ') }}
   when: vpn_stack_adlists_result.rc | default(1) != 0
 
 - name: Report managed adlists left disabled by the operator
