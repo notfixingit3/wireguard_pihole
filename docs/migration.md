@@ -43,7 +43,7 @@ If you only have a handful of personal devices (phone, laptop, tablet):
 1. Stop legacy services (Step 3).
 2. Deploy the new stack (`ansible-playbook site.yml -e vpn_allow_legacy_host=true`, Step 4).
 3. Open `wg-easy` over an SSH tunnel, create fresh client profiles, and import the new QR codes / `.conf` files on your devices.
-4. Optionally import your custom blocklists/allowlists into Pi-hole v6 via the Pi-hole Web UI.
+4. Optionally import your custom blocklists/allowlists into Pi-hole v6 via the Pi-hole Web UI. The deploy already adds the managed default gravity set (`pihole_adlists`: HaGeZi PRO + TIF and AssoEchap stalkerware) additively, so imported or manually added lists are kept alongside it.
 
 **Pros**: Cleanest key rotation, automatic `DNS = 10.42.42.3`, zero manual database conversion.
 
@@ -93,7 +93,7 @@ If you have devices you cannot easily re-scan right away and want existing clien
 
 Do **not** copy a Pi-hole v5 `/etc/pihole/setupVars.conf` directly into the v6 container. Instead:
 
-- Export via Pi-hole's Teleporter before stopping the legacy service (or inspect the consistent `/root/vpn-legacy-backup/gravity-*.db` read-only with `sqlite3` to list your `adlist` / `domainlist` entries), and import them cleanly through the Pi-hole v6 Web UI (**Settings -> Teleporter** or **Lists**).
+- Export via Pi-hole's Teleporter before stopping the legacy service (or inspect the consistent `/root/vpn-legacy-backup/gravity-*.db` read-only with `sqlite3` to list your `adlist` / `domainlist` entries), and import them cleanly through the Pi-hole v6 Web UI (**Settings -> Teleporter** or **Lists**). Imported lists are preserved: Ansible only ever adds the managed `pihole_adlists` URLs and never removes other lists.
 
 ## Step 3: Stop & Disable Legacy Bare-Metal Services (and Take Clean Quiescent Archive)
 

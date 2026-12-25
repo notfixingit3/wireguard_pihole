@@ -61,3 +61,7 @@ None of the containers use `network_mode: host`.
   - Container-private data mounts (`data/wg-easy`, `data/pihole/etc-pihole`) carry `:Z`, and Unbound's read-only config mount carries `:ro,z` (`0644` permissions for UID/GID `101:102`).
   - Note that Docker CE defaults `selinux-enabled` to `false` in `/etc/docker/daemon.json` (which avoids AVC denials against `wg-easy`'s `SYS_MODULE` / `/lib/modules:ro` without weakening host SELinux policy); the `:Z` / `:ro,z` flags ensure bind mounts are cleanly labeled if you opt into `selinux-enabled: true` (with `domain_kernel_load_modules`) or run with Podman.
   - `/lib/modules:/lib/modules:ro` is **never** relabeled (`:ro` only) so host kernel module contexts remain untouched.
+
+## Pi-hole v6 gravity adlists
+
+`pihole_adlists` (HaGeZi Multi PRO, HaGeZi TIF, AssoEchap Stalkerware Indicators) is reconciled by `roles/vpn_stack/tasks/pihole_adlists.yml` after the stack is healthy, and again by `playbooks/update.yml`. The host-side helper `ensure_pihole_adlists.py` authenticates to the Pi-hole v6 REST API on the loopback Web UI port (`/api/auth`, `/api/lists?type=block`) rather than editing `/etc/pihole/gravity.db`, so Pi-hole itself validates input and owns the schema and locking. The change is additive: absent URLs are added, existing entries (including ones you disabled) are left alone unless `pihole_adlists_reenable: true`, and nothing is ever deleted. `pihole -g` runs only if the helper reports a change (`update.yml` refreshes gravity unconditionally anyway).

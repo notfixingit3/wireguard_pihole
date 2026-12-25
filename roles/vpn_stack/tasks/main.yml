@@ -273,6 +273,12 @@
     pull: missing
     remove_orphans: true
 
+- name: Ensure managed Pi-hole v6 gravity adlists
+  ansible.builtin.include_tasks: pihole_adlists.yml
+  when:
+    - pihole_manage_adlists | bool
+    - pihole_adlists | length > 0
+
 - name: Flush VPN stack handlers
   ansible.builtin.meta: flush_handlers
 

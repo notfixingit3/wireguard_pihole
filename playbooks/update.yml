@@ -1,6 +1,6 @@
 ---
 # Pulls newer image digests for the tags configured in inventory/group_vars/all/main.yml
-# and refreshes Pi-hole v6 gravity blocklists.
+# ensures the managed Pi-hole v6 adlists (pihole_adlists, additive) and refreshes gravity.
 # Note: To move pinned tags (e.g. pihole_image or unbound_image) to a newer version,
 # update the tag in inventory/group_vars/all/main.yml and run site.yml first (or re-render
 # docker-compose.yml before running this playbook).
@@ -17,6 +17,16 @@
         state: present
         pull: always
         remove_orphans: true
+
+    - name: Ensure managed Pi-hole v6 adlists exist (additive; user-added lists untouched)
+      ansible.builtin.include_role:
+        name: vpn_stack
+        tasks_from: pihole_adlists
+      vars:
+        vpn_stack_adlists_run_gravity: false
+      when:
+        - pihole_manage_adlists | bool
+        - pihole_adlists | length > 0
 
     - name: Refresh Pi-hole v6 gravity blocklists
       ansible.builtin.command:

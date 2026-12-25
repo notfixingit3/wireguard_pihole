@@ -3,7 +3,7 @@
 Repeatable, hardened Ansible + Docker Compose v2 deployment for a personal VPN server running:
 
 - **WireGuard (`ghcr.io/wg-easy/wg-easy:15`)** — modern WireGuard VPN & Web UI (defaulting to UDP port `443` to traverse restrictive hotel/public Wi-Fi networks, configurable to `51820` or any UDP port).
-- **Pi-hole v6 (`pihole/pihole:2026.12.0`)** — network-wide DNS ad/tracker blocking using native v6 `FTLCONF_*` configuration (no legacy `setupVars.conf`, `lighttpd`, or `gravity.db` hacks).
+- **Pi-hole v6 (`pihole/pihole:2026.12.0`)** — network-wide DNS ad/tracker blocking using native v6 `FTLCONF_*` configuration (no legacy `setupVars.conf`, `lighttpd`, or `gravity.db` hacks) with a managed default gravity set (HaGeZi PRO + TIF, AssoEchap stalkerware) applied via the v6 REST API.
 - **Unbound (`klutchell/unbound:1.26.3`)** — validating, caching recursive DNS resolver with DNSSEC and QNAME minimization (with an optional DNS-over-TLS forwarding mode).
 
 ## Why This Exists
@@ -153,17 +153,28 @@ Once connected to your WireGuard VPN, you can also access both UIs directly over
 
 ## Adding Extended Blocklists in Pi-hole v6
 
-Pi-hole v6 replaces legacy direct `gravity.db` SQL hacks with native Web UI, Teleporter, and REST API list management. To add curated lists (such as [Firebog](https://firebog.net/) or [HaGeZi](https://github.com/hagezi/dns-blocklists)):
+The stack ships with a managed default gravity set, defined by `pihole_adlists` in `inventory/group_vars/all/main.yml`:
 
-1. Open Pi-hole Admin -> **Lists**.
-2. Paste list URLs and click **Add blocklist**.
-3. Run **Tools -> Update Gravity** (or run `ansible-playbook playbooks/update.yml`).
+| List | URL |
+|------|-----|
+| HaGeZi Multi PRO (Adblock) | `https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/pro.txt` |
+| HaGeZi Threat Intelligence Feeds (Adblock) | `https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/tif.txt` |
+| AssoEchap Stalkerware Indicators | `https://raw.githubusercontent.com/AssoEchap/stalkerware-indicators/master/generated/hosts` |
+
+`site.yml` and `playbooks/update.yml` apply them through the authenticated Pi-hole v6 REST API (`roles/vpn_stack/files/ensure_pihole_adlists.py`, run on the host against the loopback Web UI port; the API password never appears on a command line). `gravity.db` is never edited or replaced directly. The behavior is strictly **additive and idempotent**:
+
+- Missing URLs are added (enabled) and `pihole -g` runs **only when something changed**; re-runs are no-ops. Fresh and existing installs behave the same, and the helper retries while Pi-hole is still starting.
+- Lists you added yourself, Pi-hole's own default list, allowlists/denylists, groups, and all other settings are never removed or modified. Removing a URL from `pihole_adlists` does **not** delete it from Pi-hole (remove it in the Web UI).
+- If you deliberately **disable** a managed list in the Web UI, it stays disabled and the run reports it. Set `pihole_adlists_reenable: true` to have Ansible re-enable managed lists instead.
+- Set `pihole_manage_adlists: false` to opt out entirely and manage lists only in the Web UI.
+
+To add your own lists, use Pi-hole Admin -> **Lists** (paste URLs, **Add blocklist**), or append URLs to `pihole_adlists`, then run **Tools -> Update Gravity** (or `ansible-playbook playbooks/update.yml`). Other curated sources such as [Firebog](https://firebog.net/) work the same way.
 
 ## Day-2 Updates & Pinned Tags
 
 `pihole_image` (`pihole/pihole:2026.12.0`) and `unbound_image` (`klutchell/unbound:1.26.3`) are pinned to explicit versions for reproducibility, while `wg_easy_image` (`ghcr.io/wg-easy/wg-easy:15`) tracks v15 releases:
 
-- Run `ansible-playbook playbooks/update.yml` to pull newer digests for your configured tags (such as `wg-easy:15` minor/patch updates) and refresh Pi-hole gravity blocklists.
+- Run `ansible-playbook playbooks/update.yml` to pull newer digests for your configured tags (such as `wg-easy:15` minor/patch updates) ensure the managed Pi-hole adlists exist (additive), and refresh Pi-hole gravity blocklists.
 - To upgrade pinned Pi-hole or Unbound versions, bump `pihole_image` / `unbound_image` in `inventory/group_vars/all/main.yml` and run `ansible-playbook site.yml`.
 
 ## Migrating From Legacy Bare-Metal Deployments
@@ -192,6 +203,9 @@ ansible-playbook playbooks/migrate_backup.yml
 | `pihole_image` | `pihole/pihole:2026.12.0` | Pinned Pi-hole v6 image tag |
 | `pihole_ui_port` | `8080` | Localhost port for Pi-hole v6 Web UI |
 | `pihole_query_logging` | `true` | Enable/disable Pi-hole DNS query logging |
+| `pihole_manage_adlists` | `true` | Additively ensure the `pihole_adlists` gravity lists via the Pi-hole v6 API |
+| `pihole_adlists` | HaGeZi PRO + TIF, AssoEchap stalkerware | Managed adlist URLs (user-added lists are never removed) |
+| `pihole_adlists_reenable` | `false` | Re-enable managed lists you disabled in Pi-hole (default respects your choice) |
 | `unbound_image` | `klutchell/unbound:1.26.3` | Pinned multi-arch Unbound image tag |
 | `unbound_mode` | `recursive` | `recursive` (direct root DNSSEC) or `dot` (DNS-over-TLS forwarding) |
 | `ssh_allowed_cidrs` | `[]` | Restrict SSH to specific management CIDRs (include your control host IP!) |
