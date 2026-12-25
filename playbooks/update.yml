@@ -1,6 +1,6 @@
 ---
 # Pulls newer image digests for the tags configured in inventory/group_vars/all/main.yml
-# ensures the managed Pi-hole v6 adlists (pihole_adlists, additive) and refreshes gravity.
+# ensures the managed Pi-hole v6 adlists (pihole_adlists, additive) exist, and refreshes gravity.
 # Note: To move pinned tags (e.g. pihole_image or unbound_image) to a newer version,
 # update the tag in inventory/group_vars/all/main.yml and run site.yml first (or re-render
 # docker-compose.yml before running this playbook).

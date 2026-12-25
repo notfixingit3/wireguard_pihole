@@ -174,7 +174,7 @@ To add your own lists, use Pi-hole Admin -> **Lists** (paste URLs, **Add blockli
 
 `pihole_image` (`pihole/pihole:2026.12.0`) and `unbound_image` (`klutchell/unbound:1.26.3`) are pinned to explicit versions for reproducibility, while `wg_easy_image` (`ghcr.io/wg-easy/wg-easy:15`) tracks v15 releases:
 
-- Run `ansible-playbook playbooks/update.yml` to pull newer digests for your configured tags (such as `wg-easy:15` minor/patch updates) ensure the managed Pi-hole adlists exist (additive), and refresh Pi-hole gravity blocklists.
+- Run `ansible-playbook playbooks/update.yml` to pull newer digests for your configured tags (such as `wg-easy:15` minor/patch updates), ensure the managed Pi-hole adlists exist (additive), and refresh Pi-hole gravity blocklists.
 - To upgrade pinned Pi-hole or Unbound versions, bump `pihole_image` / `unbound_image` in `inventory/group_vars/all/main.yml` and run `ansible-playbook site.yml`.
 
 ## Migrating From Legacy Bare-Metal Deployments

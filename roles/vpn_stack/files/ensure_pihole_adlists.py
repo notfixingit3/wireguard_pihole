@@ -104,6 +104,13 @@ def main(argv):
                 result["enabled"].append(url)
             else:
                 result["disabled_kept"].append(url)
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode(errors="replace")[:500]
+        print(f"ERROR: Pi-hole API {exc.code} on {exc.url.split('?')[0]}: {detail}", file=sys.stderr)
+        return 1
+    except (urllib.error.URLError, OSError, ValueError, KeyError) as exc:
+        print(f"ERROR: Pi-hole API request failed: {exc!r}", file=sys.stderr)
+        return 1
     finally:
         try:
             api(base, "DELETE", "/api/auth", sid)

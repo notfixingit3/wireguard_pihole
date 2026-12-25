@@ -26,9 +26,18 @@
     PIHOLE_API_PASSWORD: "{{ vpn_stack_adlists_password_raw.content | b64decode | trim }}"
   register: vpn_stack_adlists_result
   changed_when: >-
-    (vpn_stack_adlists_result.stdout | from_json).added | length > 0
-    or (vpn_stack_adlists_result.stdout | from_json).enabled | length > 0
+    vpn_stack_adlists_result.rc == 0 and
+    ((vpn_stack_adlists_result.stdout | from_json).added | length > 0
+    or (vpn_stack_adlists_result.stdout | from_json).enabled | length > 0)
+  failed_when: false  # failure is reported by the next task, since no_log hides this one
   no_log: true
+
+- name: Fail with the helper's error output (it never contains the password)
+  ansible.builtin.fail:
+    msg: >-
+      Pi-hole adlist helper failed (rc={{ vpn_stack_adlists_result.rc | default('n/a') }}):
+      {{ vpn_stack_adlists_result.stderr | default(vpn_stack_adlists_result.msg | default('unknown error')) }}
+  when: vpn_stack_adlists_result.rc | default(1) != 0
 
 - name: Report managed adlists left disabled by the operator
   ansible.builtin.debug:
