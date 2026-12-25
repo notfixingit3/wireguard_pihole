@@ -1,0 +1,7 @@
+---
+# Pi-hole v6 runs as the unprivileged "pihole" user (UID/GID 1000) inside the
+# container, so {{ vpn_stack_dir }}/data/pihole/etc-pihole (mounted at
+# /etc/pihole) must be writable by 1000:1000 or Pi-hole and the adlist helper
+# fail with "attempt to write a readonly database" on gravity.db-journal.
+pihole_uid: 1000  # noqa: var-naming[no-role-prefix]
+pihole_gid: 1000  # noqa: var-naming[no-role-prefix]

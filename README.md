@@ -161,7 +161,7 @@ The stack ships with a managed default gravity set, defined by `pihole_adlists` 
 | HaGeZi Threat Intelligence Feeds (Adblock) | `https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/tif.txt` |
 | AssoEchap Stalkerware Indicators | `https://raw.githubusercontent.com/AssoEchap/stalkerware-indicators/master/generated/hosts` |
 
-`site.yml` and `playbooks/update.yml` apply them through the authenticated Pi-hole v6 REST API (`roles/vpn_stack/files/ensure_pihole_adlists.py`, run on the host against the loopback Web UI port; the API password never appears on a command line). `gravity.db` is never edited or replaced directly. The behavior is strictly **additive and idempotent**:
+`site.yml` and `playbooks/update.yml` apply them through the authenticated Pi-hole v6 REST API (`roles/vpn_stack/files/ensure_pihole_adlists.py`, deployed to `/opt/vpn-stack/bin/ensure_pihole_adlists.py` and run on the host against the loopback Web UI port without a PTY, so the API password never appears on a command line and the helper's stdout/stderr stay separate). Before running it, Ansible reconciles `/opt/vpn-stack/data/pihole/etc-pihole` ownership to `pihole_uid:pihole_gid` (role defaults `1000:1000`, the in-container `pihole` user), repairing root-owned contents idempotently without touching any data. `gravity.db` is never edited or replaced directly. The behavior is strictly **additive and idempotent**:
 
 - Missing URLs are added (enabled) and `pihole -g` runs **only when something changed**; re-runs are no-ops. Fresh and existing installs behave the same, and the helper retries while Pi-hole is still starting.
 - Lists you added yourself, Pi-hole's own default list, allowlists/denylists, groups, and all other settings are never removed or modified. Removing a URL from `pihole_adlists` does **not** delete it from Pi-hole (remove it in the Web UI).
@@ -202,6 +202,7 @@ ansible-playbook playbooks/migrate_backup.yml
 | `wg_easy_ui_port` | `51821` | Localhost port for `wg-easy` Web UI |
 | `pihole_image` | `pihole/pihole:2026.12.0` | Pinned Pi-hole v6 image tag |
 | `pihole_ui_port` | `8080` | Localhost port for Pi-hole v6 Web UI |
+| `pihole_uid` / `pihole_gid` | `1000` / `1000` | Owner UID/GID for `data/pihole/etc-pihole` (`vpn_stack` role defaults; match the in-container `pihole` user) |
 | `pihole_query_logging` | `true` | Enable/disable Pi-hole DNS query logging |
 | `pihole_manage_adlists` | `true` | Additively ensure the `pihole_adlists` gravity lists via the Pi-hole v6 API |
 | `pihole_adlists` | HaGeZi PRO + TIF, AssoEchap stalkerware | Managed adlist URLs (user-added lists are never removed) |
